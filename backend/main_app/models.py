@@ -1,6 +1,115 @@
 from django.db import models
+from django.contrib.auth.models import AbstractBaseUser, BaseUserManager
 
 # Create your models here.
+
+class UserManager(BaseUserManager):
+
+    def create_user(self, username, password=None, **extra_fields):
+        if not username:
+            raise ValueError('Username is required')
+
+        user = self.model(username=username, **extra_fields)
+        user.set_password(password)
+        user.save(using=self._db)
+
+        return user
+
+    def create_superuser(self, username, password=None, **extra_fields):
+        extra_fields['is_staff'] = True
+
+        return self.create_user(username, password, **extra_fields)
+
+
+class User(AbstractBaseUser):
+
+    last_login = None
+
+    id = models.AutoField(primary_key=True)
+    username = models.CharField(max_length=150, unique=True)
+    email = models.EmailField(max_length=254, null=True, blank=True)
+    is_staff = models.BooleanField(default=False)
+    date_joined = models.DateTimeField(auto_now_add=True)
+
+    objects = UserManager()
+
+    USERNAME_FIELD = 'username'
+    REQUIRED_FIELDS = []
+
+    class Meta:
+        db_table = 'users'
+
+    def __str__(self):
+        return self.username
+
+    def has_perm(self, perm, obj=None):
+        return self.is_staff
+
+    def has_module_perms(self, app_label):
+        return self.is_staff
+
+    
+class Project(models.Model):
+
+    id = models.AutoField(primary_key=True)
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='projects')
+    name = models.CharField(max_length=120)
+    description = models.TextField()
+    zip_file = models.FileField(upload_to='projects/', max_length=255)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'projects'
+
+    def __str__(self):
+        return self.name
+
+
+class Feedback(models.Model):
+
+    TYPE_CHOICES = [
+        ('rating', 'Rating'),
+        ('issue', 'Issue'),
+        ('proposal', 'Proposal'),
+    ]
+
+    STATUS_CHOICES = [
+        ('new', 'New'),
+        ('reviewed', 'Reviewed'),
+        ('resolved', 'Resolved'),
+    ]
+
+    id = models.AutoField(primary_key=True)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='feedback')
+    scan = models.ForeignKey('Scan', on_delete=models.SET_NULL, null=True, blank=True, related_name='feedback')
+    type = models.CharField(max_length=10, choices=TYPE_CHOICES)
+    stars = models.IntegerField(null=True, blank=True)
+    message = models.TextField(null=True, blank=True)
+    admin_status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='new')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'feedback'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(stars__isnull=True) | models.Q(stars__gte=0, stars__lte=5),
+                name='feedback_stars_range',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(type__in=['rating', 'issue', 'proposal']),
+                name='feedback_type_valid',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(admin_status__in=['new', 'reviewed', 'resolved']),
+                name='feedback_status_valid',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.type} - {self.user.username}'
+
+
+
 class Report(models.Model): # Report Model
     id = models.AutoField(primary_key=True)
     scan = models.OneToOneField(
