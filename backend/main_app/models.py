@@ -45,6 +45,45 @@ class Scan(models.Model): # Scan Model
             ),
         ]
 
+
+class ScanRule(models.Model):
+    id = models.AutoField(primary_key=True)
+    tool = models.CharField(max_length=50)
+    level = models.CharField(
+        max_length=10,
+        choices=[("basic", "Basic"), ("advanced", "Advanced")],
+    )
+    enabled = models.BooleanField(default=False)
+    config = models.JSONField(default=dict, blank=True)
+    timeout_seconds = models.PositiveSmallIntegerField()
+    min_severity = models.CharField(
+        max_length=10,
+        choices=[
+            ("critical", "Critical"),
+            ("high", "High"),
+            ("medium", "Medium"),
+            ("low", "Low"),
+            ("info", "Info"),
+        ],
+    )
+
+    class Meta:
+        db_table = "scan_rules"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["tool", "level"],
+                name="scan_rule_unique_tool_level",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(timeout_seconds__range=(30, 900)),
+                name="scan_rule_timeout_range",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.tool} ({self.level})"
+      
+      
 class Finding(models.Model):
     id = models.AutoField(primary_key=True)
     scan = models.ForeignKey(
