@@ -21,10 +21,9 @@ class Scan(models.Model): # Scan Model
         max_length=20,
         choices=[
             ('queued', 'Queued'),
-            ('extracting', 'Extracting'),
-            ('scanning', 'Scanning'),
-            ('reporting', 'Reporting'),
-            ('done', 'Done'),
+            ('running', 'Running'),
+            ('completed', 'Completed'),
+            ('partial', 'Partial'),
             ('failed', 'Failed'),
         ],
         default='queued',
@@ -32,6 +31,16 @@ class Scan(models.Model): # Scan Model
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     score = models.PositiveSmallIntegerField(null=True, blank=True)
+    tool_runs = models.JSONField(default=dict)
+    error = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ['-started_at']
+        db_table = 'scans'
+        ordering = ['-created_at']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(score__isnull=True) | models.Q(score__lte=100),
+                name='scan_score_max_100',
+            ),
+        ]
