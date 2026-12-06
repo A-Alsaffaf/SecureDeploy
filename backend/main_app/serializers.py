@@ -1,37 +1,46 @@
 """
-serializers.py — replaces Django's UserCreationForm.
-
-Original:  UserCreationForm(request.POST) -> validates form fields, renders <input>s via {{ form.as_p }}
-DRF:       SignUpSerializer(data=request.data) -> validates JSON, returns JSON errors React can show
+serializers.py — handles user registration and user data.
 """
-from django.contrib.auth.models import User
+
+from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 
+User = get_user_model()
+
 
 class SignUpSerializer(serializers.ModelSerializer):
+
     password = serializers.CharField(write_only=True)
-    password_confirm = serializers.CharField(write_only=True)  # same as UserCreationForm's password2
+    password_confirm = serializers.CharField(write_only=True)
 
     class Meta:
         model = User
-        fields = ['id', 'username', 'password', 'password_confirm']
+        fields = ['id', 'username', 'email', 'password', 'password_confirm']
 
     def validate(self, attrs):
+
         if attrs['password'] != attrs['password_confirm']:
-            raise serializers.ValidationError({'password_confirm': ['Passwords do not match.']})
-        # Runs the same AUTH_PASSWORD_VALIDATORS as UserCreationForm did
-        validate_password(attrs['password'], user=User(username=attrs['username']))
+            raise serializers.ValidationError({
+                'password_confirm': ['Passwords do not match.']
+            })
+
+        validate_password(
+            attrs['password'],
+            user=User(username=attrs['username'])
+        )
+
         return attrs
 
     def create(self, validated_data):
+
         validated_data.pop('password_confirm')
-        # create_user hashes the password before it reaches the auth_user table
+
         return User.objects.create_user(**validated_data)
 
 
 class UserSerializer(serializers.ModelSerializer):
-    """What React gets back about the logged-in user (replaces {{ user.username }} in templates)."""
+
     class Meta:
         model = User
-        fields = ['id', 'username', 'is_staff', 'date_joined']
+        fields = ['id', 'username', 'email', 'is_staff', 'date_joined']
