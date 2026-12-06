@@ -44,3 +44,39 @@ class Scan(models.Model): # Scan Model
                 name='scan_score_max_100',
             ),
         ]
+
+class Finding(models.Model):
+    id = models.AutoField(primary_key=True)
+    scan = models.ForeignKey(
+        'Scan',
+        on_delete=models.CASCADE,
+        related_name='findings',
+    )
+    tool = models.CharField(max_length=50)
+    rule_id = models.CharField(max_length=255, null=True, blank=True)
+    title = models.CharField(max_length=255)
+    severity = models.CharField(
+        choices=[
+            ('critical', 'Critical'),
+            ('high', 'High'),
+            ('medium', 'Medium'),
+            ('low', 'Low'),
+            ('info', 'Info')
+            ], max_length=10)
+    cwe = models.CharField(max_length=20, blank=True)
+    cwes = models.JSONField(default=list)
+    cve = models.CharField(max_length=30, blank=True)
+    owasp_category = models.CharField(max_length=50, blank=True)
+    file = models.CharField(max_length=500, blank=True)
+    line = models.PositiveIntegerField(null=True, blank=True)
+    description = models.TextField(blank=True)
+    ai_explanation = models.TextField(blank=True)
+    status = models.CharField(
+        choices=[
+            ('open', 'Open'),
+            ('fixed', 'Fixed'),
+            ('false_positive', 'False positive'),
+            ('accepted_risk', 'Accepted risk'),
+            ], max_length=20, default='open')
+    class Meta:
+        db_table = 'findings'
