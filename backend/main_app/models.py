@@ -82,8 +82,8 @@ class ScanRule(models.Model):
 
     def __str__(self):
         return f"{self.tool} ({self.level})"
-      
-      
+
+
 class Finding(models.Model):
     id = models.AutoField(primary_key=True)
     scan = models.ForeignKey(
