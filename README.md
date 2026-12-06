@@ -1,0 +1,286 @@
+# SecureDeploy – Code Security Scanner
+
+## Overview
+
+SecureDeploy is a web application that helps developers check their code for security issues. Users can create an account, sign in, and upload a ZIP file of their code to a project. They can choose a basic or advanced scan and track its progress.
+
+Each scan checks for security issues in the code, vulnerable dependencies, and exposed secrets. Users can review findings by severity, see where an issue was found, and use AI-assisted explanations to understand what to fix. They can update the status of findings and download a PDF report to share the results.
+
+Users can also rate scans, report issues, and suggest improvements. Administrators can review feedback and manage scan rules.
+
+## Screenshots
+
+_Screenshots will be added as the pages are built._
+
+| Page | Screenshot |
+| --- | --- |
+| Home | _coming soon_ |
+| Sign up / Log in | _coming soon_ |
+| Dashboard (projects) | _coming soon_ |
+| Scan progress | _coming soon_ |
+| Findings list and detail | _coming soon_ |
+| PDF report | _coming soon_ |
+| Admin: feedback and scan rules | _coming soon_ |
+
+## Technologies Used
+
+**Frontend**
+
+- React 19
+- React Router 7
+- Axios
+- Vite 7
+
+**Backend**
+
+- Python / Django 6
+- Django REST Framework
+- Simple JWT (token authentication, refresh, and logout via blacklist)
+- django-cors-headers
+- python-dotenv
+
+**Database**
+
+- PostgreSQL (via psycopg2); SQLite is used when `DB_NAME` is left empty
+
+## Getting Started
+
+### Prerequisites
+
+- Python 3.12+
+- Node.js 20+ and npm
+- PostgreSQL (optional; SQLite works for local development)
+
+### Backend
+
+```bash
+cd backend
+python -m venv venv
+# Windows: venv\Scripts\activate    macOS/Linux: source venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env        # then edit the values
+python manage.py makemigrations
+python manage.py migrate
+python manage.py createsuperuser   # creates an admin (is_staff) account
+python manage.py runserver
+```
+
+The API runs at `http://localhost:8000/api/`.
+
+Environment variables (`backend/.env`):
+
+| Variable | Description |
+| --- | --- |
+| `SECRET_KEY` | Django secret key. Use a unique value outside development. |
+| `DEBUG` | `True` for development only. |
+| `ALLOWED_HOSTS` | Comma-separated hostnames. |
+| `CORS_ALLOWED_ORIGINS` | Frontend origin, e.g. `http://localhost:5173`. |
+| `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | PostgreSQL settings. Leave `DB_NAME` empty to use SQLite. |
+
+### Frontend
+
+```bash
+cd frontend
+npm install
+cp .env.example .env        # point it at the backend API URL
+npm run dev
+```
+
+The app runs at `http://localhost:5173`.
+
+## User Stories
+
+- As a user, I want to create an account, sign in, and sign out so I can manage my projects.
+- As a user, I want to create a project and upload my code as a ZIP file so I can scan it.
+- As a user, I want to view my projects and their previous scans so I can revisit earlier results.
+- As a user, I want to choose between a basic and an advanced scan so I can select the level of review I need.
+- As a user, I want to track the status of a scan so I know when the results are ready.
+- As a user, I want to see each finding's severity, file, and line number when available so I can prioritize fixes and locate the issue.
+- As a user, I want an AI-assisted explanation of a finding so I can understand the issue and how to address it.
+- As a user, I want to mark findings as open, fixed, false positives, or accepted risks so I can track my review.
+- As a user, I want to download a scan report as a PDF so I can share the results.
+- As a user, I want to rate a scan, report an issue, or suggest an improvement so I can give feedback.
+- As an administrator, I want to review and resolve feedback so I can track which submissions have been addressed.
+- As an administrator, I want to manage scan rules so I can control which checks run at each scan level.
+
+## Database Design
+
+### Entity Relationship Diagram
+
+![SecureDeploy ERD](docs/erd.png)
+
+### Tables
+
+| Table | Purpose |
+| --- | --- |
+| `users` | Accounts. `is_staff` marks administrators. |
+| `projects` | A named upload (ZIP file) owned by a user. |
+| `scans` | One run of a basic or advanced scan on a project. Stores status, timing, score (0-100), and a `tool_runs` JSON snapshot of the rules used plus progress. |
+| `findings` | Individual issues from a scan: tool, rule, severity, CWE, OWASP category, file, line, description, AI explanation, and review status. |
+| `reports` | The generated PDF for a scan (one per scan). |
+| `feedback` | User ratings, issue reports, and proposals, optionally linked to a scan. Admins track them as new, reviewed, or resolved. |
+| `scan_rules` | Admin-managed rules: which tool runs at which level, its config, timeout, and minimum severity. Unique on tool + level. |
+
+### Relationships
+
+| Relationship | Delete behavior |
+| --- | --- |
+| A user **owns** many projects | cascade |
+| A project **has** many scans | cascade |
+| A scan **produces** many findings | cascade |
+| A scan **has one** report | cascade |
+| A user **writes** many feedback entries | cascade |
+| A scan is **rated in** many feedback entries (optional) | set null |
+
+`scan_rules` is standalone. Its rules are copied into `scans.tool_runs` when a scan starts, so later rule changes do not alter past scans.
+
+### Enumerations
+
+| Field | Values |
+| --- | --- |
+| `scans.level`, `scan_rules.level` | `basic`, `advanced` |
+| `scans.status` | `queued`, `running`, `completed`, `partial`, `failed` |
+| `findings.severity`, `scan_rules.min_severity` | `critical`, `high`, `medium`, `low`, `info` |
+| `findings.status` | `open`, `fixed`, `false_positive`, `accepted_risk` |
+| `feedback.type` | `rating`, `issue`, `proposal` |
+| `feedback.admin_status` | `new`, `reviewed`, `resolved` |
+
+## Routes
+
+All API routes are mounted under `/api/`. Routes marked **Implemented** exist in the code today. The rest are planned.
+
+### Authentication
+
+| Method | Route | Description | Access | Status |
+| --- | --- | --- | --- | --- |
+| POST | `/api/auth/signup/` | Create an account | Public | Implemented |
+| POST | `/api/auth/login/` | Returns `access` and `refresh` tokens | Public | Implemented |
+| POST | `/api/auth/refresh/` | Refresh the access token | Public | Implemented |
+| POST | `/api/auth/logout/` | Blacklist the refresh token | User | Implemented |
+| GET | `/api/auth/me/` | Current user | User | Implemented |
+| GET | `/api/dashboard/` | Dashboard data for the signed-in user | User | Implemented |
+
+### Projects
+
+| Method | Route | Description | Access | Status |
+| --- | --- | --- | --- | --- |
+| GET | `/api/projects/` | List my projects | User | Planned |
+| POST | `/api/projects/` | Create a project with a ZIP upload | User | Planned |
+| GET | `/api/projects/:id/` | Project details and its scans | Owner | Planned |
+| PUT | `/api/projects/:id/` | Update name or description | Owner | Planned |
+| DELETE | `/api/projects/:id/` | Delete a project | Owner | Planned |
+
+### Scans
+
+| Method | Route | Description | Access | Status |
+| --- | --- | --- | --- | --- |
+| POST | `/api/projects/:id/scans/` | Start a `basic` or `advanced` scan | Owner | Planned |
+| GET | `/api/scans/:id/` | Scan status, progress, and score | Owner | Planned |
+| GET | `/api/scans/:id/findings/` | Findings, filterable by severity and status | Owner | Planned |
+
+### Reports
+
+Each scan has at most one report (`reports.scan_id` is unique).
+
+| Method | Route | Description | Access | Status |
+| --- | --- | --- | --- | --- |
+| POST | `/api/scans/:id/report/` | Generate the PDF report for a finished scan | Owner | Planned |
+| GET | `/api/scans/:id/report/` | Get the report details (`pdf_file`, `generated_at`) | Owner | Planned |
+| GET | `/api/scans/:id/report/download/` | Download the PDF file | Owner | Planned |
+| DELETE | `/api/scans/:id/report/` | Delete the report so it can be regenerated | Owner | Planned |
+
+### Findings
+
+| Method | Route | Description | Access | Status |
+| --- | --- | --- | --- | --- |
+| GET | `/api/findings/:id/` | Finding details | Owner | Planned |
+| PUT | `/api/findings/:id/` | Update status (`open`, `fixed`, `false_positive`, `accepted_risk`). Only `status` is writable. | Owner | Planned |
+| POST | `/api/findings/:id/explain/` | Generate an AI-assisted explanation | Owner | Planned |
+
+### Feedback
+
+| Method | Route | Description | Access | Status |
+| --- | --- | --- | --- | --- |
+| POST | `/api/feedback/` | Submit a rating, issue, or proposal | User | Planned |
+| GET | `/api/feedback/` | List all feedback | Admin | Planned |
+| PUT | `/api/feedback/:id/` | Set `admin_status`. Only `admin_status` is writable. | Admin | Planned |
+
+### Scan Rules
+
+| Method | Route | Description | Access | Status |
+| --- | --- | --- | --- | --- |
+| GET | `/api/scan-rules/` | List rules | Admin | Planned |
+| PUT | `/api/scan-rules/:id/` | Enable or disable a rule, change config, timeout, or minimum severity | Admin | Planned |
+
+### Frontend Pages
+
+| Path | Page | Access | Status |
+| --- | --- | --- | --- |
+| `/` | Home | Public | Implemented |
+| `/signup` | Sign up | Guests only | Implemented |
+| `/login` | Log in | Guests only | Implemented |
+| `/dashboard` | Dashboard | Signed-in users | Implemented |
+| `/projects/:id` | Project and scan history | Signed-in users | Planned |
+| `/scans/:id` | Scan progress and findings | Signed-in users | Planned |
+| `/feedback` | Submit feedback | Signed-in users | Planned |
+| `/admin/feedback` | Review feedback | Admin | Planned |
+| `/admin/rules` | Manage scan rules | Admin | Planned |
+
+## Features
+
+**Accounts**
+
+- Sign up, log in, and log out with JWT authentication
+- Access tokens refresh automatically; logout blacklists the refresh token
+- Protected pages for signed-in users and guest-only pages for sign in and sign up
+
+**Projects**
+
+- Create projects and upload code as a ZIP file
+- View all projects and each project's scan history
+
+**Scanning**
+
+- Basic and advanced scan levels
+- Checks for code issues, vulnerable dependencies, and exposed secrets
+- Live scan status: queued, running, completed, partial, or failed
+- Security score from 0 to 100
+- A snapshot of the rules used is stored with each scan
+
+**Findings**
+
+- Severity levels: critical, high, medium, low, and info
+- File and line number when available, plus CWE and OWASP category
+- AI-assisted explanation of the issue and how to fix it
+- Mark findings as open, fixed, false positive, or accepted risk
+
+**Reports**
+
+- Download a PDF report of any scan
+
+**Feedback**
+
+- Rate a scan, report an issue, or suggest an improvement
+
+**Administration**
+
+- Review feedback and mark it new, reviewed, or resolved
+- Enable or disable scan rules and set their config, timeout, and minimum severity for each level
+
+## Future Enhancements
+
+- Connect a Git repository (GitHub or GitLab) instead of uploading a ZIP
+- Re-scan automatically on every push
+- Compare two scans to see new and fixed findings
+- Export findings as CSV or SARIF
+- Email or Slack notifications when a scan finishes
+- Team workspaces with shared projects and roles
+- Trend charts of the security score over time
+- Suggested code patches for common findings
+- Support for more languages and scanning tools
+
+## Credits
+
+- Built as a General Assembly Unit 4 project.
+- Authentication scaffold: Django REST Framework with Simple JWT, and a React + Vite frontend.
+- Scanning tools and the AI provider are to be listed here once they are chosen.

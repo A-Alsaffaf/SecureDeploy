@@ -1,0 +1,14 @@
+/* Replaces main_app/static/css/global.css (its nav rule is kept, the rest is new) */
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, sans-serif; color: #1f2328; background: #f6f8fa; }
+nav { display: flex; gap: 20px; align-items: center; padding: 0.75rem 1.5rem; background: #fff; border-bottom: 1px solid #d0d7de; }
+nav a { color: #0969da; text-decoration: none; }
+nav button { margin-left: auto; }
+main { max-width: 720px; margin: 2rem auto; padding: 0 1.5rem; }
+.card { background: #fff; border: 1px solid #d0d7de; border-radius: 8px; padding: 1.5rem; }
+.auth-card { max-width: 420px; }
+form { display: grid; gap: 0.9rem; }
+label { display: grid; gap: 0.3rem; font-size: 0.95rem; }
+input { padding: 0.5rem; border: 1px solid #d0d7de; border-radius: 6px; font: inherit; }
+button { padding: 0.5rem 0.9rem; border: 1px solid #d0d7de; border-radius: 6px; background: #fff; cursor: pointer; font: inherit; }
+.error { color: #cf222e; }

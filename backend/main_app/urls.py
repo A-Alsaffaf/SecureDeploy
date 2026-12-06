@@ -1,0 +1,14 @@
+from django.urls import path
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+
+from . import views
+
+# Mounted under /api/ in project/urls.py
+urlpatterns = [
+    path('auth/signup/', views.SignUpView.as_view()),
+    path('auth/login/', TokenObtainPairView.as_view()),   # {username, password} -> {access, refresh}
+    path('auth/refresh/', TokenRefreshView.as_view()),    # {refresh} -> {access, refresh}
+    path('auth/logout/', views.LogoutView.as_view()),     # {refresh} -> blacklisted
+    path('auth/me/', views.me),
+    path('dashboard/', views.DashboardView.as_view()),
+]
