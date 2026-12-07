@@ -5,6 +5,7 @@ serializers.py — handles user registration and user data.
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
+from .models import ScanRule
 
 User = get_user_model()
 
@@ -44,3 +45,19 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['id', 'username', 'email', 'is_staff', 'date_joined']
+
+class ScanRuleSerializer(serializers.ModelSerializer):
+    timeout_seconds = serializers.IntegerField(min_value=30, max_value=900)
+
+    class Meta:
+        model = ScanRule
+        fields = [
+            "id",
+            "tool",
+            "level",
+            "enabled",
+            "config",
+            "timeout_seconds",
+            "min_severity",
+        ]
+        read_only_fields = ["id", "tool", "level"]

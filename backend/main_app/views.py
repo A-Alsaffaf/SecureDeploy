@@ -16,7 +16,9 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .serializers import SignUpSerializer, UserSerializer
+from .serializers import ScanRuleSerializer, SignUpSerializer, UserSerializer
+from .models import ScanRule
+
 
 
 def tokens_for(user):
@@ -59,9 +61,24 @@ def me(request):
     return Response(UserSerializer(request.user).data)
 
 
+
+
 class DashboardView(APIView):
     """Replaces @login_required dashboard(). IsAuthenticated (the default in settings) does the job
     of @login_required: no valid token -> 401 instead of a redirect to /login."""
 
     def get(self, request):
         return Response({'message': f'Welcome {request.user.username}!'})
+
+
+class ScanRuleListView(generics.ListAPIView):
+    queryset = ScanRule.objects.order_by("tool", "level")
+    serializer_class = ScanRuleSerializer
+    permission_classes = [permissions.IsAdminUser]
+
+
+class ScanRuleUpdateView(generics.UpdateAPIView):
+    queryset = ScanRule.objects.all()
+    serializer_class = ScanRuleSerializer
+    permission_classes = [permissions.IsAdminUser]
+    http_method_names = ["put", "options"]
