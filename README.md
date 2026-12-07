@@ -209,8 +209,10 @@ Each scan has at most one report (`reports.scan_id` is unique).
 
 | Method | Route | Description | Access | Status |
 | --- | --- | --- | --- | --- |
-| GET | `/api/scan-rules/` | List rules | Admin | Planned |
-| PUT | `/api/scan-rules/:id/` | Enable or disable a rule, change config, timeout, or minimum severity | Admin | Planned |
+| GET | `/api/scan-rules/` | List rules | Admin | Implemented |
+| POST | `/api/scan-rules/` | Create a rule for a tool and scan level | Admin | Implemented |
+| PUT | `/api/scan-rules/:id/` | Enable or disable a rule, change config, timeout, or minimum severity | Admin | Implemented |
+| DELETE | `/api/scan-rules/:id/` | Delete a rule | Admin | Implemented |
 
 ### Frontend Pages
 

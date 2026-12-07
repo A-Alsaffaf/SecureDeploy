@@ -16,7 +16,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .serializers import ScanRuleSerializer, SignUpSerializer, UserSerializer
+from .serializers import ScanRuleCreateSerializer, ScanRuleSerializer, SignUpSerializer, UserSerializer
 from .models import ScanRule
 
 
@@ -71,14 +71,20 @@ class DashboardView(APIView):
         return Response({'message': f'Welcome {request.user.username}!'})
 
 
-class ScanRuleListView(generics.ListAPIView):
+class ScanRuleListView(generics.ListCreateAPIView):
     queryset = ScanRule.objects.order_by("tool", "level")
     serializer_class = ScanRuleSerializer
     permission_classes = [permissions.IsAdminUser]
 
 
-class ScanRuleUpdateView(generics.UpdateAPIView):
+    def get_serializer_class(self):
+        if self.request.method == "POST":
+            return ScanRuleCreateSerializer
+        return super().get_serializer_class()
+
+
+class ScanRuleUpdateView(generics.RetrieveUpdateDestroyAPIView):
     queryset = ScanRule.objects.all()
     serializer_class = ScanRuleSerializer
     permission_classes = [permissions.IsAdminUser]
-    http_method_names = ["put", "options"]
+    http_method_names = ["put", "delete", "options"]

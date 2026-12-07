@@ -61,3 +61,8 @@ class ScanRuleSerializer(serializers.ModelSerializer):
             "min_severity",
         ]
         read_only_fields = ["id", "tool", "level"]
+
+
+class ScanRuleCreateSerializer(ScanRuleSerializer):
+    class Meta(ScanRuleSerializer.Meta):
+        read_only_fields = ["id"]
