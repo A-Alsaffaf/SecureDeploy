@@ -88,6 +88,33 @@ npm run dev
 
 The app runs at `http://localhost:5173`.
 
+## Run locally
+
+Requirements: Docker Desktop (WSL integration on), Ubuntu (WSL), Python 3.12+, Node.
+
+```bash
+# 1. Database and queue (from the repo root)
+docker compose -f infra/docker-compose.dev.yml up -d
+
+# 2. Backend (Ubuntu, from backend/)
+python3 -m venv venv-wsl
+source venv-wsl/bin/activate
+pip install -r requirements.txt
+cp .env.example .env          # then fill in SECRET_KEY and SCAN_WORKSPACE
+python manage.py migrate
+python manage.py runserver
+
+# 3. Celery worker (second Ubuntu terminal, from backend/, venv active)
+celery -A project worker -l info
+
+# 4. Frontend (from frontend/)
+npm install
+npm run dev
+```
+
+Postgres is on `localhost:5433` (user `sd`, password `dev`, database `securedeploy`).
+Set `SCAN_RUNNER=fake` to see sample findings without running the scanners.
+
 ## User Stories
 
 - As a user, I want to create an account, sign in, and sign out so I can manage my projects.
