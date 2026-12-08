@@ -167,3 +167,15 @@ CORS_ALLOWED_ORIGINS = os.getenv(
     'CORS_ALLOWED_ORIGINS',
     'http://localhost:5173'
 ).split(',')
+
+
+# Uploaded project zips and generated report PDFs
+MEDIA_URL = 'media/'
+MEDIA_ROOT = BASE_DIR / 'media'
+
+# Celery / Redis
+REDIS_URL = os.getenv('REDIS_URL', 'redis://localhost:6379/0')
+
+# Scan workspaces and runner ('docker' or 'fake')
+SCAN_WORKSPACE = os.getenv('SCAN_WORKSPACE', str(BASE_DIR / 'scan-workspaces'))
+SCAN_RUNNER = os.getenv('SCAN_RUNNER', 'fake')
