@@ -5,3 +5,7 @@ django-cors-headers>=4.7
 python-dotenv>=1.2
 psycopg2-binary>=2.9
 tzdata
+celery>=5.4
+redis>=5.0
+docker>=7.1
+reportlab>=4.2
