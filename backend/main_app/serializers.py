@@ -5,7 +5,7 @@ serializers.py — handles user registration and user data.
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
-from .models import ScanRule
+from .models import Report, ScanRule
 
 User = get_user_model()
 
@@ -66,3 +66,16 @@ class ScanRuleSerializer(serializers.ModelSerializer):
 class ScanRuleCreateSerializer(ScanRuleSerializer):
     class Meta(ScanRuleSerializer.Meta):
         read_only_fields = ["id"]
+
+
+class ReportSerializer(serializers.ModelSerializer):
+    pdf_file = serializers.HyperlinkedIdentityField(
+        view_name="report-download",
+        lookup_field="scan_id",
+        lookup_url_kwarg="scan_id",
+    )
+
+    class Meta:
+        model = Report
+        fields = ["pdf_file", "generated_at"]
+        read_only_fields = ["generated_at"]

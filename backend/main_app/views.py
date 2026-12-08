@@ -9,6 +9,7 @@ auth.urls LogoutView     ->  LogoutView                   ->  POST /api/auth/log
 dashboard() (@login_required) -> DashboardView           ->  GET  /api/dashboard/
 {{ user }} in templates  ->  me()                         ->  GET  /api/auth/me/
 """
+from django.http import FileResponse, Http404
 from rest_framework import generics, permissions, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
@@ -16,8 +17,8 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .serializers import ScanRuleCreateSerializer, ScanRuleSerializer, SignUpSerializer, UserSerializer
-from .models import ScanRule
+from .serializers import ReportSerializer, ScanRuleCreateSerializer, ScanRuleSerializer, SignUpSerializer, UserSerializer
+from .models import Report, ScanRule
 
 
 
@@ -88,3 +89,22 @@ class ScanRuleUpdateView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = ScanRuleSerializer
     permission_classes = [permissions.IsAdminUser]
     http_method_names = ["put", "delete", "options"]
+
+
+class ScanReportView(generics.RetrieveAPIView):
+    serializer_class = ReportSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    lookup_field = "scan_id"
+
+    def get_queryset(self):
+        return Report.objects.filter(scan__project__owner=self.request.user)
+
+
+class ScanReportDownloadView(ScanReportView):
+    def get(self, request, *args, **kwargs):
+        report = self.get_object()
+        try:
+            pdf = report.pdf_file.open("rb")
+        except FileNotFoundError:
+            raise Http404("Report PDF is missing.")
+        return FileResponse(pdf, as_attachment=True, content_type="application/pdf")
