@@ -43,31 +43,50 @@ _Screenshots will be added as the pages are built._
 
 - PostgreSQL (via psycopg2); SQLite is used when `DB_NAME` is left empty
 
-## Getting Started
+## Run locally
 
-### Prerequisites
+Requirements: Docker Desktop, Python 3.12+, Node 20+.
 
-- Python 3.12+
-- Node.js 20+ and npm
-- PostgreSQL (optional; SQLite works for local development)
+Choose a setup:
+- **Git Bash on Windows**: for frontend, routes, parsers. Scans use sample output (`SCAN_RUNNER=fake`).
+- **Ubuntu (WSL)**: needed only to run the real scanners (`SCAN_RUNNER=docker`).
 
-### Backend
-
+### 1. Start Postgres and Redis (repo root)
 ```bash
-cd backend
-python -m venv venv
-# Windows: venv\Scripts\activate    macOS/Linux: source venv/bin/activate
+docker compose -f infra/docker-compose.dev.yml up -d
+```
+
+### 2. Backend (from `backend/`)
+```bash
+python -m venv venv            # WSL: python3 -m venv venv-wsl
+source venv/Scripts/activate   # WSL: source venv-wsl/bin/activate
 pip install -r requirements.txt
-cp .env.example .env        # then edit the values
-python manage.py makemigrations
+cp .env.example .env           # fill in SECRET_KEY
 python manage.py migrate
-python manage.py createsuperuser   # creates an admin (is_staff) account
+python manage.py createsuperuser   # creates an admin (is_staff) account, needed for /admin and the scan rules page
 python manage.py runserver
 ```
 
 The API runs at `http://localhost:8000/api/`.
 
-Environment variables (`backend/.env`):
+### 3. Celery worker
+| | Git Bash | WSL |
+|---|---|---|
+| `.env` | `SCAN_RUNNER=fake` | `SCAN_RUNNER=docker`, `SCAN_WORKSPACE=/home/<user>/scan-workspaces` |
+| Worker | `celery -A project worker -l info -P solo` (needs `project/celery.py` from #27) | `celery -A project worker -l info` in a second terminal |
+
+### 4. Frontend (from `frontend/`)
+```bash
+npm install
+cp .env.example .env
+npm run dev
+```
+
+The app runs at `http://localhost:5173`.
+
+Postgres: `localhost:5433`, user `sd`, password `dev`, database `securedeploy`.
+
+### Environment variables (`backend/.env`)
 
 | Variable | Description |
 | --- | --- |
@@ -76,44 +95,9 @@ Environment variables (`backend/.env`):
 | `ALLOWED_HOSTS` | Comma-separated hostnames. |
 | `CORS_ALLOWED_ORIGINS` | Frontend origin, e.g. `http://localhost:5173`. |
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | PostgreSQL settings. Leave `DB_NAME` empty to use SQLite. |
-
-### Frontend
-
-```bash
-cd frontend
-npm install
-cp .env.example .env        # point it at the backend API URL
-npm run dev
-```
-
-The app runs at `http://localhost:5173`.
-
-## Run locally
-
-Requirements: Docker Desktop (WSL integration on), Ubuntu (WSL), Python 3.12+, Node.
-
-```bash
-# 1. Database and queue (from the repo root)
-docker compose -f infra/docker-compose.dev.yml up -d
-
-# 2. Backend (Ubuntu, from backend/)
-python3 -m venv venv-wsl
-source venv-wsl/bin/activate
-pip install -r requirements.txt
-cp .env.example .env          # then fill in SECRET_KEY and SCAN_WORKSPACE
-python manage.py migrate
-python manage.py runserver
-
-# 3. Celery worker (second Ubuntu terminal, from backend/, venv active)
-celery -A project worker -l info
-
-# 4. Frontend (from frontend/)
-npm install
-npm run dev
-```
-
-Postgres is on `localhost:5433` (user `sd`, password `dev`, database `securedeploy`).
-Set `SCAN_RUNNER=fake` to see sample findings without running the scanners.
+| `REDIS_URL` | Redis connection URL, e.g. `redis://localhost:6379/0`. |
+| `SCAN_WORKSPACE` | Folder where uploaded code is unpacked for scanning. |
+| `SCAN_RUNNER` | `docker` runs the real scanners, `fake` returns sample findings. |
 
 ## User Stories
 
