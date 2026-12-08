@@ -11,4 +11,10 @@ urlpatterns = [
     path('auth/logout/', views.LogoutView.as_view()),     # {refresh} -> blacklisted
     path('auth/me/', views.me),
     path('dashboard/', views.DashboardView.as_view()),
+    path('scan-rules/', views.ScanRuleListView.as_view()),
+    path('scan-rules/<int:pk>/', views.ScanRuleUpdateView.as_view()),
+    path('scans/<int:scan_id>/report/', views.ScanReportView.as_view(), name='report-detail'),
+    path('scans/<int:scan_id>/report/download/', views.ScanReportDownloadView.as_view(), name='report-download'),
+
+
 ]
