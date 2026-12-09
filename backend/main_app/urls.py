@@ -18,5 +18,6 @@ urlpatterns = [
     path('feedback/submit/', views.FeedbackCreateView.as_view()),
     path('feedback/', views.FeedbackListView.as_view()),
     path('feedback/<int:pk>/', views.FeedbackUpdateView.as_view()), 
+    path('projects/',views.ProjectListCreateView.as_view(),name='project-list-create'),
 
 ]

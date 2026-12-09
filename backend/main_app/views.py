@@ -26,8 +26,18 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .serializers import ReportSerializer, ScanRuleCreateSerializer, ScanRuleSerializer, SignUpSerializer, UserSerializer,FeedbackAdminUpdateSerializer,FeedbackSerializer
-from .models import Report, Scan, ScanRule,Feedback
+from .serializers import (
+    ReportSerializer,
+    ScanRuleCreateSerializer,
+    ScanRuleSerializer,
+    SignUpSerializer,
+    UserSerializer,
+    FeedbackAdminUpdateSerializer,
+    FeedbackSerializer,
+    ProjectSerializer,
+)
+from .models import Report, Scan, ScanRule, Feedback, Project
+from rest_framework.parsers import MultiPartParser, FormParser
 
 
 
@@ -54,20 +64,22 @@ class SignUpView(generics.CreateAPIView):
 
 
 class LogoutView(APIView):
-    """JWTs live in the browser, so "logout" = forget them in React + blacklist the refresh token here,
-    so a stolen refresh token can't mint new access tokens."""
+    permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
         try:
             RefreshToken(request.data.get('refresh')).blacklist()
         except TokenError:
-            return Response({'detail': 'Invalid or expired token.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {'detail': 'Invalid or expired token.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
         return Response(status=status.HTTP_205_RESET_CONTENT)
 
 
 @api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
 def me(request):
-    """Who is logged in. React calls this on page load to rebuild its user state."""
     return Response(UserSerializer(request.user).data)
 
 
@@ -79,6 +91,22 @@ class DashboardView(APIView):
 
     def get(self, request):
         return Response({'message': f'Welcome {request.user.username}!'})
+
+#  get and post by using generics Library
+class ProjectListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = ProjectSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def get_queryset(self):
+        return Project.objects.filter(
+            owner=self.request.user).order_by('-created_at')
+
+    def perform_create(self, serializer):
+        serializer.save(owner=self.request.user)
+
+    
 
 
 class ScanRuleListView(generics.ListCreateAPIView):
