@@ -175,3 +175,7 @@ class FeedbackAdminUpdateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Feedback
         fields = ['admin_status']
+
+
+class GoogleSignInSerializer(serializers.Serializer):
+    credential = serializers.CharField(write_only=True, trim_whitespace=False)

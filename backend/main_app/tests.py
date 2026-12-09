@@ -1,5 +1,8 @@
-from django.contrib.auth.models import User
+from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
+from unittest.mock import patch
+
+User = get_user_model()
 
 PW = 'S3cure-pass!'
 
@@ -33,3 +36,131 @@ class AuthFlowTests(APITestCase):
         self.assertEqual(self.client.post('/api/auth/logout/', {'refresh': tokens['refresh']}).status_code, 205)
         res = self.client.post('/api/auth/refresh/', {'refresh': tokens['refresh']})
         self.assertEqual(res.status_code, 401)
+
+
+class GoogleSignInTests(APITestCase):
+    def post_google(self, credential='test-credential'):
+        return self.client.post(
+            '/api/auth/google/',
+            {'credential': credential},
+        )
+
+    def test_missing_credential_is_rejected(self):
+        res = self.client.post('/api/auth/google/', {})
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('credential', res.data)
+
+    @patch('main_app.views.verify_google_credential')
+    def test_invalid_google_credential_is_rejected(self, verify_google):
+        verify_google.side_effect = ValueError('invalid token')
+        res = self.post_google()
+        self.assertEqual(res.status_code, 401)
+
+    @patch('main_app.views.verify_google_credential')
+    def test_new_google_account_is_created_and_returns_tokens(self, verify_google):
+        verify_google.return_value = {
+            'sub': 'google-sub-1',
+            'email': 'new.user@example.com',
+            'name': 'New Google User',
+            'email_verified': True,
+        }
+
+        res = self.post_google()
+
+        self.assertEqual(res.status_code, 200)
+        self.assertIn('access', res.data)
+        self.assertIn('refresh', res.data)
+
+        user = User.objects.get(username='New Google User')
+        self.assertEqual(user.email, 'new.user@example.com')
+        self.assertEqual(user.google_sub, 'google-sub-1')
+        self.assertFalse(user.has_usable_password())
+
+    @patch('main_app.views.verify_google_credential')
+    def test_existing_google_sub_logs_in(self, verify_google):
+        user = User.objects.create_user(
+            'existing-user',
+            email='existing@example.com',
+            password=PW,
+            google_sub='google-sub-2',
+        )
+        verify_google.return_value = {
+            'sub': 'google-sub-2',
+            'email': 'existing@example.com',
+            'email_verified': True,
+        }
+
+        res = self.post_google()
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['user']['id'], user.id)
+        self.assertTrue(user.has_usable_password())
+
+    @patch('main_app.views.verify_google_credential')
+    def test_existing_email_username_is_upgraded_to_google_name(self, verify_google):
+        user = User.objects.create_user(
+            'old.email.name',
+            email='old.email.name@example.com',
+            password=None,
+            google_sub='google-sub-old-name',
+        )
+        verify_google.return_value = {
+            'sub': 'google-sub-old-name',
+            'email': 'old.email.name@example.com',
+            'name': 'Google Display Name',
+            'email_verified': True,
+        }
+
+        res = self.post_google()
+
+        self.assertEqual(res.status_code, 200)
+        user.refresh_from_db()
+        self.assertEqual(user.username, 'Google Display Name')
+
+    @patch('main_app.views.verify_google_credential')
+    def test_verified_email_links_existing_account(self, verify_google):
+        user = User.objects.create_user(
+            'password-user',
+            email='linked@example.com',
+            password=PW,
+        )
+        verify_google.return_value = {
+            'sub': 'google-sub-3',
+            'email': 'LINKED@example.com',
+            'email_verified': True,
+        }
+
+        res = self.post_google()
+
+        self.assertEqual(res.status_code, 200)
+        user.refresh_from_db()
+        self.assertEqual(user.google_sub, 'google-sub-3')
+        self.assertTrue(user.has_usable_password())
+
+    @patch('main_app.views.verify_google_credential')
+    def test_unverified_email_is_rejected(self, verify_google):
+        verify_google.return_value = {
+            'sub': 'google-sub-4',
+            'email': 'unverified@example.com',
+            'email_verified': False,
+        }
+
+        res = self.post_google()
+
+        self.assertEqual(res.status_code, 400)
+        self.assertFalse(User.objects.filter(email='unverified@example.com').exists())
+
+    @patch('main_app.views.verify_google_credential')
+    def test_duplicate_google_name_gets_suffix(self, verify_google):
+        User.objects.create_user('New Google User', password=PW)
+        verify_google.return_value = {
+            'sub': 'google-sub-5',
+            'email': 'new.user@example.com',
+            'name': 'New Google User',
+            'email_verified': True,
+        }
+
+        res = self.post_google()
+
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(User.objects.filter(username='New Google User1').exists())

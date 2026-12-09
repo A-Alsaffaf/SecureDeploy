@@ -13,10 +13,16 @@ from io import BytesIO
 from uuid import uuid4
 from xml.sax.saxutils import escape
 
+
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
+from google.auth.exceptions import GoogleAuthError
+from google.auth.transport.requests import Request as GoogleRequest
+from google.oauth2 import id_token
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate
 from rest_framework import generics, permissions, status
@@ -34,16 +40,123 @@ from .serializers import (
     UserSerializer,
     FeedbackAdminUpdateSerializer,
     FeedbackSerializer,
+    GoogleSignInSerializer,
     ProjectSerializer,
 )
-from .models import Report, Scan, ScanRule, Feedback, Project
+from .models import Report, Scan, ScanRule, Feedback, Project, User
 from rest_framework.parsers import MultiPartParser, FormParser
 
+
+
+def verify_google_credential(credential):
+    client_id = settings.GOOGLE_CLIENT_ID
+    if not client_id:
+        raise ImproperlyConfigured("GOOGLE_CLIENT_ID is missing.")
+
+    return id_token.verify_oauth2_token(
+        credential,
+        GoogleRequest(),
+        audience=client_id,
+    )
 
 
 def tokens_for(user):
     refresh = RefreshToken.for_user(user)
     return {'refresh': str(refresh), 'access': str(refresh.access_token)}
+
+
+def google_username_from_claims(name, email, exclude_user_id=None):
+    base = (name or "").strip() or email.split("@", 1)[0].strip() or "google-user"
+    base = base[:150].strip() or "google-user"
+    username = base
+    suffix = 1
+    existing_users = User.objects.all()
+    if exclude_user_id is not None:
+        existing_users = existing_users.exclude(pk=exclude_user_id)
+
+    while existing_users.filter(username=username).exists():
+        suffix_text = str(suffix)
+        username = f"{base[:150 - len(suffix_text)]}{suffix_text}"
+        suffix += 1
+
+    return username
+
+
+class GoogleSignInView(APIView):
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        serializer = GoogleSignInSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            claims = verify_google_credential(
+                serializer.validated_data["credential"]
+            )
+        except (GoogleAuthError, ValueError):
+            return Response(
+                {"detail": "Invalid Google credential."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        google_sub = claims.get("sub")
+        email = claims.get("email")
+        google_name = claims.get("name")
+        email_verified = claims.get("email_verified")
+
+        if not google_sub:
+            return Response(
+                {"detail": "Google account ID is missing."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not email or email_verified is not True:
+            return Response(
+                {"detail": "A verified Google email is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user = User.objects.filter(google_sub=google_sub).first()
+
+        if user is None:
+            user = User.objects.filter(email__iexact=email).first()
+
+            if user is None:
+                user = User.objects.create(
+                    username=google_username_from_claims(google_name, email),
+                    email=email,
+                    google_sub=google_sub,
+                )
+                user.set_unusable_password()
+                user.save(update_fields=["password"])
+            else:
+                if user.google_sub and user.google_sub != google_sub:
+                    return Response(
+                        {
+                            "detail":
+                            "This email is linked to a different Google account."
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+                user.google_sub = google_sub
+                user.save(update_fields=["google_sub"])
+        elif google_name and user.username == email.split("@", 1)[0]:
+            # Replace the email-derived username created by the earlier version.
+            user.username = google_username_from_claims(
+                google_name,
+                email,
+                exclude_user_id=user.pk,
+            )
+            user.save(update_fields=["username"])
+
+        return Response(
+            {
+                "user": UserSerializer(user).data,
+                **tokens_for(user),
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class SignUpView(generics.CreateAPIView):

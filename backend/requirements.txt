@@ -10,3 +10,4 @@ redis>=5.0
 docker>=7.1
 reportlab>=4.2
 rarfile>=4.2
+google-auth[requests]
