@@ -137,6 +137,7 @@ class ReportSerializer(serializers.ModelSerializer):
         read_only_fields = ["generated_at"]
 
 
+
 class FeedbackSerializer(serializers.ModelSerializer):
 
     class Meta:
@@ -168,6 +169,38 @@ class FeedbackSerializer(serializers.ModelSerializer):
                 )
 
         return value
+
+    def validate_stars(self, value):
+        if value is not None and not 1 <= value <= 5:
+            raise serializers.ValidationError(
+                "Stars must be between 1 and 5."
+            )
+
+        return value
+
+    def validate(self, attrs):
+
+        feedback_type = attrs.get('type')
+        stars = attrs.get('stars')
+        message = attrs.get('message')
+
+        if feedback_type == 'rating' and stars is None:
+            raise serializers.ValidationError({
+                'stars': 'A rating needs stars.'
+            })
+
+        if feedback_type in ('issue', 'proposal'):
+            if not message or not message.strip():
+                raise serializers.ValidationError({
+                    'message': 'Please write a message.'
+                })
+
+            if stars is not None:
+                raise serializers.ValidationError({
+                    'stars': 'Stars are only allowed for rating feedback.'
+                })
+
+        return attrs
 
 
 class FeedbackAdminUpdateSerializer(serializers.ModelSerializer):
