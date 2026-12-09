@@ -195,10 +195,10 @@ Each scan has at most one report (`reports.scan_id` is unique).
 
 | Method | Route | Description | Access | Status |
 | --- | --- | --- | --- | --- |
-| POST | `/api/scans/:id/report/` | Generate the PDF report for a finished scan | Owner | Planned |
-| GET | `/api/scans/:id/report/` | Get the report details (`pdf_file`, `generated_at`) | Owner | Planned |
-| GET | `/api/scans/:id/report/download/` | Download the PDF file | Owner | Planned |
-| DELETE | `/api/scans/:id/report/` | Delete the report so it can be regenerated | Owner | Planned |
+| POST | `/api/scans/:id/report/` | Generate the PDF report for a finished scan | Owner | Implemented |
+| GET | `/api/scans/:id/report/` | Get the report details (`pdf_file`, `generated_at`) | Owner | Implemented |
+| GET | `/api/scans/:id/report/download/` | Download the PDF file | Owner | Implemented |
+| DELETE | `/api/scans/:id/report/` | Delete the report so it can be regenerated | Owner | Implemented |
 
 ### Findings
 
