@@ -46,6 +46,8 @@ class UserSerializer(serializers.ModelSerializer):
         model = User
         fields = ['id', 'username', 'email', 'is_staff', 'date_joined']
 
+        read_only_fields = ['id', 'is_staff', 'date_joined']
+
 class ScanRuleSerializer(serializers.ModelSerializer):
     timeout_seconds = serializers.IntegerField(min_value=30, max_value=900)
 
