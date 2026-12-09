@@ -26,8 +26,17 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .serializers import ReportSerializer, ScanRuleCreateSerializer, ScanRuleSerializer, SignUpSerializer, UserSerializer,ProjectSerializer
-from .models import Report, Scan, ScanRule,Project
+from .serializers import (
+    ReportSerializer,
+    ScanRuleCreateSerializer,
+    ScanRuleSerializer,
+    SignUpSerializer,
+    UserSerializer,
+    FeedbackAdminUpdateSerializer,
+    FeedbackSerializer,
+    ProjectSerializer,
+)
+from .models import Report, Scan, ScanRule, Feedback, Project
 from rest_framework.parsers import MultiPartParser, FormParser
 
 
@@ -193,3 +202,31 @@ class ScanReportDownloadView(ScanReportView):
         except FileNotFoundError:
             raise Http404("Report PDF is missing.")
         return FileResponse(pdf, as_attachment=True, content_type="application/pdf")
+
+
+
+# Create Feedback - Authenticated Users
+class FeedbackCreateView(generics.CreateAPIView):
+
+    serializer_class = FeedbackSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user)
+
+
+# List Feedback - Admin Only
+class FeedbackListView(generics.ListAPIView):
+
+    queryset = Feedback.objects.all().order_by('-created_at')
+    serializer_class = FeedbackSerializer
+    permission_classes = [permissions.IsAdminUser]
+
+
+# Update Feedback Status - Admin Only
+class FeedbackUpdateView(generics.UpdateAPIView):
+
+    queryset = Feedback.objects.all()
+    serializer_class = FeedbackAdminUpdateSerializer
+    permission_classes = [permissions.IsAdminUser]
+    http_method_names = ['put', 'options']
