@@ -54,20 +54,22 @@ class SignUpView(generics.CreateAPIView):
 
 
 class LogoutView(APIView):
-    """JWTs live in the browser, so "logout" = forget them in React + blacklist the refresh token here,
-    so a stolen refresh token can't mint new access tokens."""
+    permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
         try:
             RefreshToken(request.data.get('refresh')).blacklist()
         except TokenError:
-            return Response({'detail': 'Invalid or expired token.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {'detail': 'Invalid or expired token.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
         return Response(status=status.HTTP_205_RESET_CONTENT)
 
 
 @api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
 def me(request):
-    """Who is logged in. React calls this on page load to rebuild its user state."""
     return Response(UserSerializer(request.user).data)
 
 
