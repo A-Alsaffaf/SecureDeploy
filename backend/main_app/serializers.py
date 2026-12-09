@@ -1,3 +1,4 @@
+
 """
 serializers.py — handles user registration and user data.
 """
@@ -5,7 +6,9 @@ serializers.py — handles user registration and user data.
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
-from .models import Report, ScanRule
+from .models import Report, ScanRule, Project, Feedback
+import zipfile
+import rarfile
 
 User = get_user_model()
 
@@ -46,6 +49,7 @@ class UserSerializer(serializers.ModelSerializer):
         model = User
         fields = ['id', 'username', 'email', 'is_staff', 'date_joined']
 
+
 class ScanRuleSerializer(serializers.ModelSerializer):
     timeout_seconds = serializers.IntegerField(min_value=30, max_value=900)
 
@@ -61,6 +65,56 @@ class ScanRuleSerializer(serializers.ModelSerializer):
             "min_severity",
         ]
         read_only_fields = ["id", "tool", "level"]
+
+
+class ProjectSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = Project
+        fields = [
+            'id',
+            'owner',
+            'name',
+            'description',
+            'zip_file',
+            'created_at',
+        ]
+
+        read_only_fields = ['id', 'owner', 'created_at']
+
+    def validate_zip_file(self, value):
+
+        filename = value.name.lower()
+
+        if not filename.endswith(('.zip', '.rar')):
+            raise serializers.ValidationError(
+                'Only ZIP and RAR files are allowed.'
+            )
+
+        if value.size == 0:
+            raise serializers.ValidationError(
+                'The uploaded file is empty.'
+            )
+
+        try:
+            value.seek(0)
+
+            if filename.endswith('.zip'):
+                if not zipfile.is_zipfile(value):
+                    raise serializers.ValidationError(
+                        'The uploaded ZIP file is invalid.'
+                    )
+
+            elif filename.endswith('.rar'):
+                if not rarfile.is_rarfile(value):
+                    raise serializers.ValidationError(
+                        'The uploaded RAR file is invalid.'
+                    )
+
+        finally:
+            value.seek(0)
+
+        return value
 
 
 class ScanRuleCreateSerializer(ScanRuleSerializer):
@@ -79,3 +133,43 @@ class ReportSerializer(serializers.ModelSerializer):
         model = Report
         fields = ["pdf_file", "generated_at"]
         read_only_fields = ["generated_at"]
+
+
+class FeedbackSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = Feedback
+        fields = [
+            'id',
+            'user',
+            'scan',
+            'type',
+            'stars',
+            'message',
+            'admin_status',
+            'created_at',
+        ]
+        read_only_fields = [
+            'id',
+            'user',
+            'admin_status',
+            'created_at',
+        ]
+
+    def validate_scan(self, value):
+        if value is not None:
+            request = self.context.get('request')
+
+            if request and value.project.owner_id != request.user.id:
+                raise serializers.ValidationError(
+                    "You can only submit feedback for your own scans."
+                )
+
+        return value
+
+
+class FeedbackAdminUpdateSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = Feedback
+        fields = ['admin_status']

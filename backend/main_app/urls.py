@@ -15,6 +15,8 @@ urlpatterns = [
     path('scan-rules/<int:pk>/', views.ScanRuleUpdateView.as_view()),
     path('scans/<int:scan_id>/report/', views.ScanReportView.as_view(), name='report-detail'),
     path('scans/<int:scan_id>/report/download/', views.ScanReportDownloadView.as_view(), name='report-download'),
-
+    path('feedback/submit/', views.FeedbackCreateView.as_view()),
+    path('feedback/', views.FeedbackListView.as_view()),
+    path('feedback/<int:pk>/', views.FeedbackUpdateView.as_view()), 
 
 ]
