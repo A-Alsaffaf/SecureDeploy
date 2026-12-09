@@ -26,8 +26,9 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .serializers import ReportSerializer, ScanRuleCreateSerializer, ScanRuleSerializer, SignUpSerializer, UserSerializer
-from .models import Report, Scan, ScanRule
+from .serializers import ReportSerializer, ScanRuleCreateSerializer, ScanRuleSerializer, SignUpSerializer, UserSerializer,ProjectSerializer
+from .models import Report, Scan, ScanRule,Project
+from rest_framework.parsers import MultiPartParser, FormParser
 
 
 
@@ -81,6 +82,22 @@ class DashboardView(APIView):
 
     def get(self, request):
         return Response({'message': f'Welcome {request.user.username}!'})
+
+#  get and post by using generics Library
+class ProjectListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = ProjectSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def get_queryset(self):
+        return Project.objects.filter(
+            owner=self.request.user).order_by('-created_at')
+
+    def perform_create(self, serializer):
+        serializer.save(owner=self.request.user)
+
+    
 
 
 class ScanRuleListView(generics.ListCreateAPIView):
