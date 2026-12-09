@@ -4,6 +4,12 @@ from unittest.mock import patch
 
 User = get_user_model()
 
+from django.contrib.auth import get_user_model
+from django.test import TestCase, override_settings
+
+from .models import Project, Scan
+from .tasks import run_scan
+
 PW = 'S3cure-pass!'
 
 
@@ -164,3 +170,30 @@ class GoogleSignInTests(APITestCase):
 
         self.assertEqual(res.status_code, 200)
         self.assertTrue(User.objects.filter(username='New Google User1').exists())
+        
+@override_settings(CELERY_TASK_ALWAYS_EAGER=True)
+class RunScanTaskTests(TestCase):
+    def setUp(self):
+        user = get_user_model().objects.create_user(username='tester', password='pass12345')
+        project = Project.objects.create(
+            owner=user,
+            name='Demo',
+            description='Test project',
+            zip_file='projects/demo.zip',
+        )
+        self.scan = Scan.objects.create(project=project)
+
+    def test_scan_goes_from_queued_to_completed(self):
+        self.assertEqual(self.scan.status, 'queued')
+        run_scan.delay(self.scan.id)
+        self.scan.refresh_from_db()
+        self.assertEqual(self.scan.status, 'completed')
+        self.assertIsNotNone(self.scan.started_at)
+        self.assertIsNotNone(self.scan.finished_at)
+
+    def test_finished_scan_is_not_run_again(self):
+        self.scan.status = 'completed'
+        self.scan.save()
+        run_scan.delay(self.scan.id)
+        self.scan.refresh_from_db()
+        self.assertIsNone(self.scan.started_at)

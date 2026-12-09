@@ -175,6 +175,14 @@ MEDIA_ROOT = BASE_DIR / 'media'
 
 # Celery / Redis
 REDIS_URL = os.getenv('REDIS_URL', 'redis://localhost:6379/0')
+CELERY_BROKER_URL = REDIS_URL
+CELERY_RESULT_BACKEND = REDIS_URL
+CELERY_TASK_ACKS_LATE = True            # re-queue if the worker dies mid-scan
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1   # one scan at a time per worker process
+CELERY_TASK_SOFT_TIME_LIMIT = 600       # seconds: raises SoftTimeLimitExceeded
+CELERY_TASK_TIME_LIMIT = 660            # seconds: worker kills the task
+CELERY_TASK_ALWAYS_EAGER = os.getenv('CELERY_EAGER', 'False') == 'True'
+CELERY_TIMEZONE = TIME_ZONE
 
 # Scan workspaces and runner ('docker' or 'fake')
 SCAN_WORKSPACE = os.getenv('SCAN_WORKSPACE', str(BASE_DIR / 'scan-workspaces'))
