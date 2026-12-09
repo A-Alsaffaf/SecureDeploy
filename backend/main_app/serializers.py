@@ -5,7 +5,9 @@ serializers.py — handles user registration and user data.
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
-from .models import Report, ScanRule
+from .models import Report, ScanRule,Project
+import zipfile
+import rarfile
 
 User = get_user_model()
 
@@ -62,6 +64,56 @@ class ScanRuleSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["id", "tool", "level"]
 
+
+        
+class ProjectSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = Project
+        fields = [
+            'id',
+            'owner',
+            'name',
+            'description',
+            'zip_file',
+            'created_at',
+        ]
+
+        read_only_fields = ['id', 'owner', 'created_at']
+
+    def validate_zip_file(self, value):
+
+        filename = value.name.lower()
+
+        if not filename.endswith(('.zip', '.rar')):
+            raise serializers.ValidationError(
+                'Only ZIP and RAR files are allowed.'
+            )
+
+        if value.size == 0:
+            raise serializers.ValidationError(
+                'The uploaded file is empty.'
+            )
+
+        try:
+            value.seek(0)
+
+            if filename.endswith('.zip'):
+                if not zipfile.is_zipfile(value):
+                    raise serializers.ValidationError(
+                        'The uploaded ZIP file is invalid.'
+                    )
+
+            elif filename.endswith('.rar'):
+                if not rarfile.is_rarfile(value):
+                    raise serializers.ValidationError(
+                        'The uploaded RAR file is invalid.'
+                    )
+
+        finally:
+            value.seek(0)
+
+        return value
 
 class ScanRuleCreateSerializer(ScanRuleSerializer):
     class Meta(ScanRuleSerializer.Meta):
