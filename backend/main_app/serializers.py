@@ -1,3 +1,4 @@
+
 """
 serializers.py — handles user registration and user data.
 """
@@ -5,7 +6,7 @@ serializers.py — handles user registration and user data.
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
-from .models import Report, ScanRule,Project
+from .models import Report, ScanRule, Project, Feedback
 import zipfile
 import rarfile
 
@@ -117,6 +118,7 @@ class ProjectSerializer(serializers.ModelSerializer):
 
         return value
 
+
 class ScanRuleCreateSerializer(ScanRuleSerializer):
     class Meta(ScanRuleSerializer.Meta):
         read_only_fields = ["id"]
@@ -133,3 +135,43 @@ class ReportSerializer(serializers.ModelSerializer):
         model = Report
         fields = ["pdf_file", "generated_at"]
         read_only_fields = ["generated_at"]
+
+
+class FeedbackSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = Feedback
+        fields = [
+            'id',
+            'user',
+            'scan',
+            'type',
+            'stars',
+            'message',
+            'admin_status',
+            'created_at',
+        ]
+        read_only_fields = [
+            'id',
+            'user',
+            'admin_status',
+            'created_at',
+        ]
+
+    def validate_scan(self, value):
+        if value is not None:
+            request = self.context.get('request')
+
+            if request and value.project.owner_id != request.user.id:
+                raise serializers.ValidationError(
+                    "You can only submit feedback for your own scans."
+                )
+
+        return value
+
+
+class FeedbackAdminUpdateSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = Feedback
+        fields = ['admin_status']
