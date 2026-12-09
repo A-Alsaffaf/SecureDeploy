@@ -166,6 +166,7 @@ All API routes are mounted under `/api/`. Routes marked **Implemented** exist in
 | --- | --- | --- | --- | --- |
 | POST | `/api/auth/signup/` | Create an account | Public | Implemented |
 | POST | `/api/auth/login/` | Returns `access` and `refresh` tokens | Public | Implemented |
+| POST | `/api/auth/google/` | Exchange a verified Google ID token for SecureDeploy JWTs | Public | Implemented |
 | POST | `/api/auth/refresh/` | Refresh the access token | Public | Implemented |
 | POST | `/api/auth/logout/` | Blacklist the refresh token | User | Implemented |
 | GET | `/api/auth/me/` | Current user | User | Implemented |

@@ -7,6 +7,7 @@ from . import views
 urlpatterns = [
     path('auth/signup/', views.SignUpView.as_view()),
     path('auth/login/', TokenObtainPairView.as_view()),   # {username, password} -> {access, refresh}
+    path('auth/google/', views.GoogleSignInView.as_view()),
     path('auth/refresh/', TokenRefreshView.as_view()),    # {refresh} -> {access, refresh}
     path('auth/logout/', views.LogoutView.as_view()),     # {refresh} -> blacklisted
     path('auth/me/', views.me),
