@@ -9,7 +9,16 @@ auth.urls LogoutView     ->  LogoutView                   ->  POST /api/auth/log
 dashboard() (@login_required) -> DashboardView           ->  GET  /api/dashboard/
 {{ user }} in templates  ->  me()                         ->  GET  /api/auth/me/
 """
+from io import BytesIO
+from uuid import uuid4
+from xml.sax.saxutils import escape
+
+from django.core.files.base import ContentFile
+from django.db import transaction
 from django.http import FileResponse, Http404
+from django.shortcuts import get_object_or_404
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.platypus import Paragraph, SimpleDocTemplate
 from rest_framework import generics, permissions, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
@@ -18,7 +27,7 @@ from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .serializers import ReportSerializer, ScanRuleCreateSerializer, ScanRuleSerializer, SignUpSerializer, UserSerializer
-from .models import Report, ScanRule
+from .models import Report, Scan, ScanRule
 
 
 
@@ -91,6 +100,27 @@ class ScanRuleUpdateView(generics.RetrieveUpdateDestroyAPIView):
     http_method_names = ["put", "delete", "options"]
 
 
+def build_report_pdf(scan):
+    buffer = BytesIO()
+    styles = getSampleStyleSheet()
+    score = scan.score if scan.score is not None else "Unavailable"
+    sections = [
+        Paragraph(f"SecureDeploy scan {scan.pk}", styles["Title"]),
+        Paragraph(escape(scan.project.name), styles["Heading2"]),
+        Paragraph(f"Level: {scan.level} | Status: {scan.status} | Score: {score}", styles["BodyText"]),
+        Paragraph("Findings", styles["Heading2"]),
+    ]
+    findings = scan.findings.order_by("pk")
+    if not findings:
+        sections.append(Paragraph("No findings recorded.", styles["BodyText"]))
+    for finding in findings:
+        title = f"{finding.severity.upper()} - {finding.title}"
+        sections.append(Paragraph(escape(title), styles["Heading3"]))
+        sections.append(Paragraph(escape(finding.description), styles["BodyText"]))
+    SimpleDocTemplate(buffer).build(sections)
+    return ContentFile(buffer.getvalue())
+
+
 class ScanReportView(generics.RetrieveAPIView):
     serializer_class = ReportSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -99,8 +129,44 @@ class ScanReportView(generics.RetrieveAPIView):
     def get_queryset(self):
         return Report.objects.filter(scan__project__owner=self.request.user)
 
+    def lock_owned_scan(self, scan_id):
+        return get_object_or_404(
+            Scan.objects.select_related("project").select_for_update(of=("self",)),
+            pk=scan_id, project__owner=self.request.user,
+        )
+
+    def post(self, request, scan_id):
+        with transaction.atomic():
+            scan = self.lock_owned_scan(scan_id)
+            if scan.status not in ("completed", "partial"):
+                return Response({"detail": "A completed or partial scan is required."},
+                                status=status.HTTP_409_CONFLICT)
+            existing_report = Report.objects.filter(scan=scan).first()
+            if existing_report:
+                return Response(self.get_serializer(existing_report).data)
+            report = Report(scan=scan)
+            filename = f"scan-{scan.pk}-{uuid4().hex}.pdf"
+            report.pdf_file.save(filename, build_report_pdf(scan), save=False)
+            try:
+                report.save()
+            except Exception:
+                report.pdf_file.delete(save=False)
+                raise
+        return Response(self.get_serializer(report).data, status=status.HTTP_201_CREATED)
+
+    def delete(self, request, scan_id):
+        with transaction.atomic():
+            self.lock_owned_scan(scan_id)
+            report = self.get_object()
+            storage, name = report.pdf_file.storage, report.pdf_file.name
+            report.delete()
+            transaction.on_commit(lambda: storage.delete(name))
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class ScanReportDownloadView(ScanReportView):
+    http_method_names = ["get", "head", "options"]
+
     def get(self, request, *args, **kwargs):
         report = self.get_object()
         try:
