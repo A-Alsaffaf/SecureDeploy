@@ -237,13 +237,15 @@ class RunScanTaskTests(APITransactionTestCase):
             response.close()
 
     @patch("main_app.reports.build_report_pdf")
-    def test_failed_pdf_generation_marks_scan_failed(self, build_report_pdf):
+    def test_failed_pdf_generation_preserves_completed_scan(self, build_report_pdf):
         build_report_pdf.side_effect = RuntimeError("PDF generation failed")
 
-        run_scan.run(self.scan.pk)
+        with self.assertLogs("main_app.tasks", level="ERROR") as logs:
+            run_scan.run(self.scan.pk)
+        self.assertIn(f"PDF generation failed for scan {self.scan.pk}", logs.output[0])
         self.scan.refresh_from_db()
 
-        self.assertEqual(self.scan.status, "failed")
-        self.assertEqual(self.scan.error, "PDF generation failed")
+        self.assertEqual(self.scan.status, "completed")
+        self.assertEqual(self.scan.error, "")
         self.assertIsNotNone(self.scan.finished_at)
         self.assertFalse(Report.objects.filter(scan=self.scan).exists())

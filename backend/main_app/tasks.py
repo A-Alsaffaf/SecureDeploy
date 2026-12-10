@@ -42,15 +42,18 @@ def run_scan(scan_id):
             scan.status = final_status
             scan.finished_at = timezone.now()
             scan.save(update_fields=["status", "finished_at"])
-            get_or_create_scan_report(scan)
     except SoftTimeLimitExceeded:
         error = "Scan timed out."
         logger.warning("run_scan: scan %s timed out", scan_id)
     except Exception as exc:
-        error = str(exc)[:1000] or "Scan or report generation failed."
+        error = str(exc)[:1000] or "Scan failed."
         logger.exception("run_scan: scan %s failed", scan_id)
     else:
         logger.info("run_scan: scan %s %s", scan_id, final_status)
+        try:
+            get_or_create_scan_report(scan)
+        except Exception:
+            logger.exception("run_scan: PDF generation failed for scan %s", scan_id)
         return
 
     Scan.objects.filter(pk=scan_id).exclude(status__in=FINAL_STATUSES).update(
