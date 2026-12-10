@@ -14,6 +14,8 @@ urlpatterns = [
     path('dashboard/', views.DashboardView.as_view()),
     path('scan-rules/', views.ScanRuleListView.as_view()),
     path('scan-rules/<int:pk>/', views.ScanRuleUpdateView.as_view()),
+    path('scans/', views.ScanListCreateView.as_view(), name='scan-list-create'),   # GET list, POST create + queue
+    path('scans/<int:pk>/', views.ScanDetailView.as_view(), name='scan-detail'),  # GET one (polling), DELETE
     path('scans/<int:scan_id>/report/', views.ScanReportView.as_view(), name='report-detail'),
     path('scans/<int:scan_id>/report/download/', views.ScanReportDownloadView.as_view(), name='report-download'),
     path('feedback/submit/', views.FeedbackCreateView.as_view()),

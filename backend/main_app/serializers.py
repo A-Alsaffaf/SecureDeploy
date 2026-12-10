@@ -6,7 +6,7 @@ serializers.py — handles user registration and user data.
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
-from .models import Report, ScanRule, Project, Feedback
+from .models import Report, Scan, ScanRule, Project, Feedback
 import zipfile
 import rarfile
 
@@ -179,3 +179,44 @@ class FeedbackAdminUpdateSerializer(serializers.ModelSerializer):
 
 class GoogleSignInSerializer(serializers.Serializer):
     credential = serializers.CharField(write_only=True, trim_whitespace=False)
+
+
+class ScanSerializer(serializers.ModelSerializer):
+    # Shown on the scan list so React doesn't need a second request for the name.
+    project_name = serializers.CharField(source='project.name', read_only=True)
+
+    class Meta:
+        model = Scan
+        fields = [
+            'id',
+            'project',
+            'project_name',
+            'level',
+            'status',
+            'score',
+            'tool_runs',
+            'error',
+            'started_at',
+            'finished_at',
+            'created_at',
+        ]
+        # React only sends project and level. The worker owns everything else.
+        read_only_fields = [
+            'id',
+            'status',
+            'score',
+            'tool_runs',
+            'error',
+            'started_at',
+            'finished_at',
+            'created_at',
+        ]
+
+    def validate_project(self, value):
+        request = self.context.get('request')
+
+        if request and value.owner_id != request.user.id:
+            # Same message as a missing project, so we don't reveal other users' project ids.
+            raise serializers.ValidationError('Project not found.')
+
+        return value

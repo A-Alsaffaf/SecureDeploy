@@ -249,3 +249,101 @@ class RunScanTaskTests(APITransactionTestCase):
         self.assertEqual(self.scan.error, "")
         self.assertIsNotNone(self.scan.finished_at)
         self.assertFalse(Report.objects.filter(scan=self.scan).exists())
+
+
+class ScanRouteTests(APITestCase):
+    """Issue #11: /api/scans/ and /api/scans/<id>/."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user('owner', password=PW)
+        self.other = User.objects.create_user('other', password=PW)
+        self.project = Project.objects.create(
+            owner=self.owner, name='Mine', description='d', zip_file='projects/mine.zip',
+        )
+        self.other_project = Project.objects.create(
+            owner=self.other, name='Theirs', description='d', zip_file='projects/theirs.zip',
+        )
+        # Log in as owner for every request, without going through /api/auth/login/.
+        self.client.force_authenticate(self.owner)
+
+    # --- POST /api/scans/ ---
+
+    @patch('main_app.views.run_scan')
+    def test_create_scan_queues_the_job(self, run_scan_mock):
+        with self.captureOnCommitCallbacks(execute=True):
+            res = self.client.post('/api/scans/', {'project': self.project.id, 'level': 'basic'}, format='json')
+
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.data['status'], 'queued')
+        self.assertEqual(res.data['project_name'], 'Mine')
+        run_scan_mock.delay.assert_called_once_with(res.data['id'])
+
+    @patch('main_app.views.run_scan')
+    def test_client_cannot_set_status_or_score(self, run_scan_mock):
+        res = self.client.post(
+            '/api/scans/',
+            {'project': self.project.id, 'level': 'basic', 'status': 'completed', 'score': 100},
+            format='json',
+        )
+
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.data['status'], 'queued')
+        self.assertIsNone(res.data['score'])
+
+    @patch('main_app.views.run_scan')
+    def test_cannot_scan_another_users_project(self, run_scan_mock):
+        with self.captureOnCommitCallbacks(execute=True):
+            res = self.client.post('/api/scans/', {'project': self.other_project.id, 'level': 'basic'}, format='json')
+
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('project', res.data)
+        self.assertFalse(Scan.objects.exists())
+        run_scan_mock.delay.assert_not_called()
+
+    def test_scans_need_login(self):
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get('/api/scans/').status_code, 401)
+
+    # --- GET /api/scans/ ---
+
+    def test_list_shows_only_my_scans(self):
+        mine = Scan.objects.create(project=self.project)
+        Scan.objects.create(project=self.other_project)
+
+        res = self.client.get('/api/scans/')
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual([s['id'] for s in res.data], [mine.id])
+
+    def test_project_filter_cannot_reach_other_users_scans(self):
+        Scan.objects.create(project=self.other_project)
+
+        res = self.client.get(f'/api/scans/?project={self.other_project.id}')
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data, [])
+
+    # --- GET / DELETE /api/scans/<id>/ ---
+
+    def test_other_users_scan_is_404(self):
+        theirs = Scan.objects.create(project=self.other_project, status='completed')
+
+        self.assertEqual(self.client.get(f'/api/scans/{theirs.id}/').status_code, 404)
+        self.assertEqual(self.client.delete(f'/api/scans/{theirs.id}/').status_code, 404)
+        self.assertTrue(Scan.objects.filter(pk=theirs.id).exists())
+
+    def test_cannot_delete_running_scan(self):
+        scan = Scan.objects.create(project=self.project, status='running')
+
+        res = self.client.delete(f'/api/scans/{scan.id}/')
+
+        self.assertEqual(res.status_code, 409)
+        self.assertTrue(Scan.objects.filter(pk=scan.id).exists())
+
+    def test_delete_finished_scan(self):
+        scan = Scan.objects.create(project=self.project, status='completed')
+
+        res = self.client.delete(f'/api/scans/{scan.id}/')
+
+        self.assertEqual(res.status_code, 204)
+        self.assertFalse(Scan.objects.filter(pk=scan.id).exists())
