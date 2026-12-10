@@ -51,7 +51,9 @@ def run_scan(scan_id):
     else:
         logger.info("run_scan: scan %s %s", scan_id, final_status)
         try:
-            get_or_create_scan_report(scan)
+            with transaction.atomic():
+                scan = Scan.objects.select_for_update().get(pk=scan_id)
+                get_or_create_scan_report(scan)
         except Exception:
             logger.exception("run_scan: PDF generation failed for scan %s", scan_id)
         return
