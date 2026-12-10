@@ -28,6 +28,7 @@ def run_scan(scan_id):
         scan.started_at = timezone.now()
         scan.error = ""
         scan.save(update_fields=["status", "started_at", "error"])
+        logger.info("run_scan: scan %s running", scan_id)
 
     try:
         # The tool runner goes here (#31, #28). Save its findings and score
