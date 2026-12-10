@@ -1,13 +1,14 @@
 from django.contrib.auth import get_user_model
-from rest_framework.test import APITestCase
+from rest_framework.test import APITestCase, APITransactionTestCase
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 User = get_user_model()
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import override_settings
 
-from .models import Project, Scan
+from .models import Project, Report, Scan
 from .tasks import run_scan
 
 PW = 'S3cure-pass!'
@@ -83,6 +84,28 @@ class GoogleSignInTests(APITestCase):
         self.assertFalse(user.has_usable_password())
 
     @patch('main_app.views.verify_google_credential')
+    def test_duplicate_google_name_gets_suffix(self, verify_google):
+        existing = User.objects.create_user(
+            username='Alex Smith',
+            email='first.alex@example.com',
+            google_sub='first-alex',
+        )
+        verify_google.return_value = {
+            'sub': 'second-alex',
+            'email': 'second.alex@example.com',
+            'name': 'Alex Smith',
+            'email_verified': True,
+        }
+
+        res = self.post_google()
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['user']['username'], 'Alex Smith1')
+        self.assertEqual(User.objects.get(google_sub='second-alex').username, 'Alex Smith1')
+        existing.refresh_from_db()
+        self.assertEqual(existing.username, 'Alex Smith')
+
+    @patch('main_app.views.verify_google_credential')
     def test_existing_google_sub_logs_in(self, verify_google):
         user = User.objects.create_user(
             'existing-user',
@@ -156,47 +179,76 @@ class GoogleSignInTests(APITestCase):
         self.assertEqual(res.status_code, 400)
         self.assertFalse(User.objects.filter(email='unverified@example.com').exists())
 
-    @patch('main_app.views.verify_google_credential')
-    def test_duplicate_google_name_gets_suffix(self, verify_google):
-        User.objects.create_user('New Google User', password=PW)
-        verify_google.return_value = {
-            'sub': 'google-sub-5',
-            'email': 'new.user@example.com',
-            'name': 'New Google User',
-            'email_verified': True,
-        }
-
-        res = self.post_google()
-
-        self.assertEqual(res.status_code, 200)
-        self.assertTrue(User.objects.filter(username='New Google User1').exists())
-        
-@override_settings(CELERY_TASK_ALWAYS_EAGER=True)
-class RunScanTaskTests(TestCase):
+class RunScanTaskTests(APITransactionTestCase):
     def setUp(self):
-        user = get_user_model().objects.create_user(username='tester', password='pass12345')
+        media_root = self.enterContext(TemporaryDirectory())
+        self.enterContext(override_settings(MEDIA_ROOT=media_root))
+
+        self.owner = User.objects.create_user("report-owner", password=PW)
+        self.other_user = User.objects.create_user("other-user", password=PW)
         project = Project.objects.create(
-            owner=user,
-            name='Demo',
-            description='Test project',
-            zip_file='projects/demo.zip',
+            owner=self.owner,
+            name="Demo",
+            description="Test project",
+            zip_file="projects/demo.zip",
         )
         self.scan = Scan.objects.create(project=project)
 
-    def test_scan_goes_from_queued_to_completed(self):
-        self.assertEqual(self.scan.status, 'queued')
-        run_scan.delay(self.scan.id)
+    def test_scan_goes_from_queued_to_completed_with_pdf(self):
+        self.assertEqual(self.scan.status, "queued")
+
+        run_scan.run(self.scan.pk)
         self.scan.refresh_from_db()
-        self.assertEqual(self.scan.status, 'completed')
+
+        self.assertEqual(self.scan.status, "completed")
         self.assertIsNotNone(self.scan.started_at)
         self.assertIsNotNone(self.scan.finished_at)
+        report = Report.objects.get(scan=self.scan)
+        with report.pdf_file.open("rb") as pdf:
+            self.assertEqual(pdf.read(5), b"%PDF-")
 
     def test_finished_scan_is_not_run_again(self):
-        self.scan.status = 'completed'
-        self.scan.save()
-        run_scan.delay(self.scan.id)
+        run_scan.run(self.scan.pk)
         self.scan.refresh_from_db()
-        self.assertIsNone(self.scan.started_at)
+        started_at = self.scan.started_at
+        report = Report.objects.get(scan=self.scan)
+
+        run_scan.run(self.scan.pk)
+        self.scan.refresh_from_db()
+
+        self.assertEqual(self.scan.started_at, started_at)
+        self.assertEqual(Report.objects.get(scan=self.scan).pk, report.pk)
+
+    def test_only_owner_can_download_automatically_generated_report(self):
+        run_scan.run(self.scan.pk)
+        url = f"/api/scans/{self.scan.pk}/report/download/"
+
+        self.client.force_authenticate(user=self.other_user)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.get(url)
+        try:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response["Content-Type"], "application/pdf")
+            pdf = b"".join(response.streaming_content)
+            self.assertTrue(pdf.startswith(b"%PDF-"))
+        finally:
+            response.close()
+
+    @patch("main_app.reports.build_report_pdf")
+    def test_failed_pdf_generation_preserves_completed_scan(self, build_report_pdf):
+        build_report_pdf.side_effect = RuntimeError("PDF generation failed")
+
+        with self.assertLogs("main_app.tasks", level="ERROR") as logs:
+            run_scan.run(self.scan.pk)
+        self.assertIn(f"PDF generation failed for scan {self.scan.pk}", logs.output[0])
+        self.scan.refresh_from_db()
+
+        self.assertEqual(self.scan.status, "completed")
+        self.assertEqual(self.scan.error, "")
+        self.assertIsNotNone(self.scan.finished_at)
+        self.assertFalse(Report.objects.filter(scan=self.scan).exists())
 
 
 class ScanRouteTests(APITestCase):
