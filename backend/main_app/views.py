@@ -42,8 +42,10 @@ from .serializers import (
     FeedbackSerializer,
     GoogleSignInSerializer,
     ProjectSerializer,
+    ScanSerializer,
 )
 from .models import Report, Scan, ScanRule, Feedback, Project, User
+from .tasks import run_scan
 from rest_framework.parsers import MultiPartParser, FormParser
 
 
@@ -220,6 +222,63 @@ class ProjectListCreateView(generics.ListCreateAPIView):
         serializer.save(owner=self.request.user)
 
     
+
+
+class ScanListCreateView(generics.ListCreateAPIView):
+    """GET /api/scans/ lists your scans (?project=<id> for one project's history).
+    POST /api/scans/ creates a scan and queues run_scan."""
+    serializer_class = ScanSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        scans = Scan.objects.filter(
+            project__owner=self.request.user
+        ).select_related('project')
+
+        project_id = self.request.query_params.get('project')
+        if project_id and project_id.isdigit():
+            scans = scans.filter(project_id=project_id)
+
+        return scans
+
+    def perform_create(self, serializer):
+        scan = serializer.save()
+        # Queue the job only after the row is committed, so the worker can find it.
+        transaction.on_commit(lambda: run_scan.delay(scan.id))
+
+
+class ScanDetailView(generics.RetrieveDestroyAPIView):
+    """GET /api/scans/<id>/ returns one scan (page 9 polls it for progress).
+    DELETE /api/scans/<id>/ removes it, unless it is still queued or running."""
+    serializer_class = ScanSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return Scan.objects.filter(
+            project__owner=self.request.user
+        ).select_related('project')
+
+    def destroy(self, request, *args, **kwargs):
+        scan = self.get_object()
+
+        if scan.status in ('queued', 'running'):
+            return Response(
+                {'detail': 'A scan cannot be deleted while it is queued or running.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        self.perform_destroy(scan)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def perform_destroy(self, scan):
+        # Deleting the scan cascades to its findings and its Report row,
+        # but not to the PDF file on disk, so remove that after the commit.
+        report = Report.objects.filter(scan=scan).first()
+        scan.delete()
+
+        if report and report.pdf_file:
+            storage, name = report.pdf_file.storage, report.pdf_file.name
+            transaction.on_commit(lambda: storage.delete(name))
 
 
 class ScanRuleListView(generics.ListCreateAPIView):
