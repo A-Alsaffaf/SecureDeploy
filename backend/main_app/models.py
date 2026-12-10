@@ -93,9 +93,10 @@ class Feedback(models.Model):
         db_table = 'feedback'
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(stars__isnull=True) | models.Q(stars__gte=0, stars__lte=5),
-                name='feedback_stars_range',
-            ),
+              condition=(
+            models.Q(stars__isnull=True) |models.Q(stars__gte=1, stars__lte=5)),
+              name='feedback_stars_range',
+              ),
             models.CheckConstraint(
                 condition=models.Q(type__in=['rating', 'issue', 'proposal']),
                 name='feedback_type_valid',
