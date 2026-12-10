@@ -84,6 +84,28 @@ class GoogleSignInTests(APITestCase):
         self.assertFalse(user.has_usable_password())
 
     @patch('main_app.views.verify_google_credential')
+    def test_duplicate_google_name_gets_suffix(self, verify_google):
+        existing = User.objects.create_user(
+            username='Alex Smith',
+            email='first.alex@example.com',
+            google_sub='first-alex',
+        )
+        verify_google.return_value = {
+            'sub': 'second-alex',
+            'email': 'second.alex@example.com',
+            'name': 'Alex Smith',
+            'email_verified': True,
+        }
+
+        res = self.post_google()
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['user']['username'], 'Alex Smith1')
+        self.assertEqual(User.objects.get(google_sub='second-alex').username, 'Alex Smith1')
+        existing.refresh_from_db()
+        self.assertEqual(existing.username, 'Alex Smith')
+
+    @patch('main_app.views.verify_google_credential')
     def test_existing_google_sub_logs_in(self, verify_google):
         user = User.objects.create_user(
             'existing-user',
