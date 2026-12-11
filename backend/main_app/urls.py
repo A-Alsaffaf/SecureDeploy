@@ -18,6 +18,8 @@ urlpatterns = [
     path('scans/<int:pk>/', views.ScanDetailView.as_view(), name='scan-detail'),  # GET one (polling), DELETE
     path('scans/<int:scan_id>/report/', views.ScanReportView.as_view(), name='report-detail'),
     path('scans/<int:scan_id>/report/download/', views.ScanReportDownloadView.as_view(), name='report-download'),
+    path('scans/<int:scan_id>/findings/', views.FindingViewSet.as_view({'get': 'list'}), name='finding-list'),
+    path('findings/<int:pk>/', views.FindingViewSet.as_view({'get': 'retrieve', 'put': 'update'}), name='finding-detail'),
     path('feedback/submit/', views.FeedbackCreateView.as_view()),
     path('feedback/', views.FeedbackListView.as_view()),
     path('feedback/<int:pk>/', views.FeedbackUpdateView.as_view()), 

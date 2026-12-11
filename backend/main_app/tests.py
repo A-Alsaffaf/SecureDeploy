@@ -8,7 +8,7 @@ User = get_user_model()
 from django.contrib.auth import get_user_model
 from django.test import override_settings
 
-from .models import Project, Report, Scan
+from .models import Finding, Project, Report, Scan
 from .tasks import run_scan
 
 PW = 'S3cure-pass!'
@@ -347,3 +347,82 @@ class ScanRouteTests(APITestCase):
 
         self.assertEqual(res.status_code, 204)
         self.assertFalse(Scan.objects.filter(pk=scan.id).exists())
+
+
+def make_finding(scan, **kw):
+    data = dict(scan=scan, tool='semgrep', title='t', severity='high')
+    data.update(kw)
+    return Finding.objects.create(**data)
+
+
+class FindingRouteTests(APITestCase):
+    """Issue #12: /api/scans/<id>/findings/ and /api/findings/<id>/."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user('owner', password=PW)
+        self.other = User.objects.create_user('other', password=PW)
+        p = Project.objects.create(owner=self.owner, name='Mine', description='d', zip_file='p/a.zip')
+        op = Project.objects.create(owner=self.other, name='Theirs', description='d', zip_file='p/b.zip')
+        self.scan = Scan.objects.create(project=p, status='completed')
+        self.scan2 = Scan.objects.create(project=p, status='completed')
+        self.other_scan = Scan.objects.create(project=op, status='completed')
+        self.f_high = make_finding(self.scan, severity='high', title='H')
+        self.f_crit = make_finding(self.scan, severity='critical', title='C', status='fixed')
+        self.f_low = make_finding(self.scan, severity='low', title='L')
+        make_finding(self.scan2, severity='high', title='Other scan')
+        self.f_theirs = make_finding(self.other_scan, severity='high', title='Theirs')
+        self.client.force_authenticate(self.owner)
+
+    def ids(self, res):
+        return [f['id'] for f in res.data]
+
+    def test_list_only_this_scan_ordered(self):
+        res = self.client.get(f'/api/scans/{self.scan.id}/findings/')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.ids(res), [self.f_high.id, self.f_crit.id, self.f_low.id])
+
+    def test_filters(self):
+        base = f'/api/scans/{self.scan.id}/findings/'
+        self.assertEqual(self.ids(self.client.get(base + '?severity=critical')), [self.f_crit.id])
+        self.assertEqual(self.ids(self.client.get(base + '?status=fixed')), [self.f_crit.id])
+        self.assertEqual(self.ids(self.client.get(base + '?severity=critical&status=open')), [])
+        self.assertEqual(self.ids(self.client.get(base + '?severity=bogus')), [])
+
+    def test_list_other_users_scan_is_404(self):
+        self.assertEqual(self.client.get(f'/api/scans/{self.other_scan.id}/findings/').status_code, 404)
+
+    def test_login_required(self):
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get(f'/api/scans/{self.scan.id}/findings/').status_code, 401)
+        self.assertEqual(self.client.get(f'/api/findings/{self.f_high.id}/').status_code, 401)
+
+    def test_retrieve_own_and_theirs(self):
+        self.assertEqual(self.client.get(f'/api/findings/{self.f_high.id}/').status_code, 200)
+        self.assertEqual(self.client.get(f'/api/findings/{self.f_theirs.id}/').status_code, 404)
+
+    def test_put_updates_status_only(self):
+        res = self.client.put(
+            f'/api/findings/{self.f_high.id}/',
+            {'status': 'false_positive', 'title': 'HACKED', 'severity': 'info'},
+            format='json')
+        self.assertEqual(res.status_code, 200)
+        self.f_high.refresh_from_db()
+        self.assertEqual((self.f_high.status, self.f_high.title, self.f_high.severity),
+                         ('false_positive', 'H', 'high'))
+
+    def test_put_rejects_bad_or_missing_status(self):
+        for body in ({'status': 'done'}, {'status': ''}, {}):
+            res = self.client.put(f'/api/findings/{self.f_high.id}/', body, format='json')
+            self.assertEqual(res.status_code, 400, body)
+
+    def test_put_on_other_users_finding_is_404_and_unchanged(self):
+        res = self.client.put(f'/api/findings/{self.f_theirs.id}/', {'status': 'fixed'}, format='json')
+        self.assertEqual(res.status_code, 404)
+        self.f_theirs.refresh_from_db()
+        self.assertEqual(self.f_theirs.status, 'open')
+
+    def test_other_methods_are_405(self):
+        url = f'/api/findings/{self.f_high.id}/'
+        self.assertEqual(self.client.patch(url, {'status': 'fixed'}, format='json').status_code, 405)
+        self.assertEqual(self.client.delete(url).status_code, 405)
+        self.assertEqual(self.client.post(f'/api/scans/{self.scan.id}/findings/', {}, format='json').status_code, 405)
