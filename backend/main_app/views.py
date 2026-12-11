@@ -17,7 +17,7 @@ from django.shortcuts import get_object_or_404
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
-from rest_framework import generics, permissions, status
+from rest_framework import generics, mixins, permissions, status, viewsets
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -33,11 +33,13 @@ from .serializers import (
     UserSerializer,
     FeedbackAdminUpdateSerializer,
     FeedbackSerializer,
+    FindingSerializer,
+    FindingStatusUpdateSerializer,
     GoogleSignInSerializer,
     ProjectSerializer,
     ScanSerializer,
 )
-from .models import Report, Scan, ScanRule, Feedback, Project, User
+from .models import Finding, Report, Scan, ScanRule, Feedback, Project, User
 from .tasks import run_scan
 from rest_framework.parsers import MultiPartParser, FormParser
 
@@ -272,6 +274,37 @@ class ScanDetailView(generics.RetrieveDestroyAPIView):
         if report and report.pdf_file:
             storage, name = report.pdf_file.storage, report.pdf_file.name
             transaction.on_commit(lambda: storage.delete(name))
+
+
+class FindingViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
+                     mixins.UpdateModelMixin, viewsets.GenericViewSet):
+    """GET /api/scans/<scan_id>/findings/ lists a scan's findings (?severity=, ?status=).
+    GET /api/findings/<id>/ returns one. PUT /api/findings/<id>/ updates its status only."""
+    permission_classes = [permissions.IsAuthenticated]
+    http_method_names = ['get', 'put', 'options']
+
+    def get_queryset(self):
+        findings = Finding.objects.filter(
+            scan__project__owner=self.request.user
+        ).order_by('id')
+
+        if self.action == 'list':
+            scan = get_object_or_404(
+                Scan, pk=self.kwargs['scan_id'], project__owner=self.request.user
+            )
+            findings = findings.filter(scan=scan)
+
+            for field in ('severity', 'status'):
+                value = self.request.query_params.get(field)
+                if value:
+                    findings = findings.filter(**{field: value})
+
+        return findings
+
+    def get_serializer_class(self):
+        if self.action == 'update':
+            return FindingStatusUpdateSerializer
+        return FindingSerializer
 
 
 class ScanRuleListView(generics.ListCreateAPIView):

@@ -186,9 +186,9 @@ All API routes are mounted under `/api/`. Routes marked **Implemented** exist in
 
 | Method | Route | Description | Access | Status |
 | --- | --- | --- | --- | --- |
-| POST | `/api/projects/:id/scans/` | Start a `basic` or `advanced` scan | Owner | Planned |
-| GET | `/api/scans/:id/` | Scan status, progress, and score | Owner | Planned |
-| GET | `/api/scans/:id/findings/` | Findings, filterable by severity and status | Owner | Planned |
+| POST | `/api/scans/` | Start a `basic` or `advanced` scan (body: `project`, `level`) and queue it | Owner | Implemented |
+| GET | `/api/scans/:id/` | Scan status, progress, and score | Owner | Implemented |
+| GET | `/api/scans/:id/findings/` | Findings, filterable by severity and status | Owner | Implemented |
 
 ### Reports
 
@@ -205,8 +205,8 @@ Each scan has at most one report (`reports.scan_id` is unique).
 
 | Method | Route | Description | Access | Status |
 | --- | --- | --- | --- | --- |
-| GET | `/api/findings/:id/` | Finding details | Owner | Planned |
-| PUT | `/api/findings/:id/` | Update status (`open`, `fixed`, `false_positive`, `accepted_risk`). Only `status` is writable. | Owner | Planned |
+| GET | `/api/findings/:id/` | Finding details | Owner | Implemented |
+| PUT | `/api/findings/:id/` | Update status (`open`, `fixed`, `false_positive`, `accepted_risk`). Only `status` is writable. | Owner | Implemented |
 | POST | `/api/findings/:id/explain/` | Generate an AI-assisted explanation | Owner | Planned |
 
 ### Feedback

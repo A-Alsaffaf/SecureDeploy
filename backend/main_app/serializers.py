@@ -6,7 +6,7 @@ serializers.py — handles user registration and user data.
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
-from .models import Report, Scan, ScanRule, Project, Feedback
+from .models import Finding, Report, Scan, ScanRule, Project, Feedback
 import zipfile
 import rarfile
 
@@ -253,3 +253,19 @@ class ScanSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('Project not found.')
 
         return value
+
+
+class FindingSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = Finding
+        fields = '__all__'
+        read_only_fields = [f.name for f in Finding._meta.fields]
+
+
+class FindingStatusUpdateSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = Finding
+        fields = ['status']
+        extra_kwargs = {'status': {'required': True}}
