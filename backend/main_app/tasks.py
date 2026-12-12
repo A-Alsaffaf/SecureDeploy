@@ -7,7 +7,6 @@ from django.utils import timezone
 
 from .models import Scan
 from .reports import get_or_create_scan_report
-from .ai import AIServiceError
 from .scan_ai import summarize_scan
 
 logger = logging.getLogger(__name__)
@@ -55,8 +54,8 @@ def run_scan(scan_id):
         logger.info("run_scan: scan %s %s", scan_id, final_status)
         try:
             summarize_scan(scan)
-        except AIServiceError:
-            logger.warning("AI summary unavailable for scan %s", scan_id)
+        except Exception:
+            logger.exception("AI summary unavailable for scan %s", scan_id)
         try:
             with transaction.atomic():
                 scan = Scan.objects.select_for_update().get(pk=scan_id)

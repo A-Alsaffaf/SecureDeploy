@@ -1,4 +1,7 @@
 import json
+import math
+import re
+from collections import Counter
 
 from django.conf import settings
 from django.shortcuts import get_object_or_404
@@ -18,8 +21,48 @@ selected finding. Explain what was observed, possible impact, uncertainty,
 remediation, and how to verify the fix. Preserve reported severity. Never invent
 CVE details, fixed versions, scan coverage, or successful exploitation.
 When evidence is missing, say what must be checked. You have no tools.
+For synthetic examples, state that no actual scan or observation occurred.
+Never describe sample evidence as a performed test or confirmed observation.
 Keep the answer under 400 words. Do not repeat secrets from the evidence.
+Reply in the user's language, English or Arabic. Use English when no question is supplied.
 """
+
+
+def redact_secrets(text):
+    """Mask likely credentials in prompt text without modifying stored evidence."""
+    def mask(match):
+        value = match.group()
+        return value[:4] + "*" * (len(value) - 4)
+
+    text = re.sub(
+        r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----",
+        mask, text, flags=re.DOTALL,
+    )
+    text = re.sub(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b", mask, text)
+    text = re.sub(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b", mask, text)
+    text = re.sub(
+        r"(?i)(\bBearer\s+)([^\s\x22\x27,;]+)",
+        lambda match: match[1] + mask_value(match[2]), text,
+    )
+    text = re.sub(
+        r"""(?ix)(\b[\w.-]*(?:password|passwd|secret|token|api[_-]?key)[\w.-]*\b
+        [\x22\x27]?\s*[:=]\s*)([\x22\x27]?)([^\s\x22\x27,;}&]+)""",
+        lambda match: match[1] + match[2] + mask_value(match[3]), text,
+    )
+
+    def mask_entropy(match):
+        value = match.group()
+        entropy = -sum(
+            (count / len(value)) * math.log2(count / len(value))
+            for count in Counter(value).values()
+        )
+        return mask_value(value) if entropy >= 3.5 else value
+
+    return re.sub(r"[A-Za-z0-9_+/=-]{32,}", mask_entropy, text)
+
+
+def mask_value(value):
+    return value[:4] + "*" * max(0, len(value) - 4)
 
 
 def finding_context(finding):
@@ -27,7 +70,16 @@ def finding_context(finding):
         "id", "tool", "rule_id", "title", "severity", "description",
         "file", "line", "cve", "cwe", "cwes", "owasp_category",
     )
-    return {name: getattr(finding, name) for name in fields}
+    context = {name: getattr(finding, name) for name in fields}
+    for name, value in context.items():
+        if isinstance(value, str):
+            context[name] = redact_secrets(value)
+        elif isinstance(value, list):
+            context[name] = [
+                redact_secrets(item) if isinstance(item, str) else item
+                for item in value
+            ]
+    return context
 
 
 def explain_finding(finding, question=""):
@@ -39,7 +91,7 @@ def explain_finding(finding, question=""):
     answer = generate_reply(
         model=settings.SCAN_BOT_MODEL,
         instructions=SCAN_INSTRUCTIONS,
-        message=json.dumps({"finding_data": context, "question": question}),
+        message=json.dumps({"finding_data": context, "question": redact_secrets(question)}),
     )
     if not question:
         Finding.objects.filter(pk=finding.pk, ai_explanation="").update(
@@ -70,7 +122,8 @@ def summarize_scan(scan):
         "total_findings": len(findings),
         "summarized_findings": [
             {"id": item.pk, "severity": item.severity,
-             "title": item.title, "description": item.description[:500]}
+             "title": redact_secrets(item.title),
+             "description": redact_secrets(item.description)[:500]}
             for item in selected
         ],
     }

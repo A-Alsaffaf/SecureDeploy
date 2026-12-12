@@ -10,8 +10,227 @@ from django.test import override_settings
 
 from .models import Finding, Project, Report, Scan
 from .tasks import run_scan
+from .ai import AIServiceError, generate_reply
+from .scan_ai import finding_context, redact_secrets, summarize_scan
+from django.core.cache import cache
+from django.test import SimpleTestCase
+import json
+from io import BytesIO
+from urllib.error import HTTPError, URLError
 
 PW = 'S3cure-pass!'
+
+
+class RedactionTests(SimpleTestCase):
+    def test_secret_types(self):
+        secrets = [
+            "AKIA1234567890ABCDEF",
+            "-----BEGIN RSA PRIVATE KEY-----\nabcdef123456\n-----END RSA PRIVATE KEY-----",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.signature",
+            "aB3dE5gH7jK9mN2pQ4rS6tU8vW0xY1zA",
+        ]
+        for secret in secrets:
+            with self.subTest(secret=secret[:4]):
+                self.assertEqual(redact_secrets(secret), secret[:4] + "*" * (len(secret) - 4))
+
+    def test_bearer_and_assignments(self):
+        for prefix in ("Bearer ", "password=", "secret: ", "token=", "api_key=", '"api_key": "'):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(redact_secrets(prefix + "abcd12345678"), prefix + "abcd********")
+
+    def test_normal_text(self):
+        text = "Missing security header at src/main.py:42. Severity low."
+        self.assertEqual(redact_secrets(text), text)
+
+
+class AIAssistantTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        self.owner = User.objects.create_user("ai-owner")
+        self.other = User.objects.create_user("ai-other")
+        project = Project.objects.create(owner=self.owner, name="AI tests", description="")
+        self.scan = Scan.objects.create(project=project)
+        self.finding = Finding.objects.create(
+            scan=self.scan, tool="sample", title="Example", severity="high",
+            description="password=abcd12345678",
+        )
+        self.url = f"/api/findings/{self.finding.pk}/explain/"
+        self.model = self.enterContext(patch("main_app.scan_ai.generate_reply", return_value="Explanation"))
+
+    @patch("main_app.faq.generate_reply", return_value="FAQ answer")
+    def test_public_faq(self, model):
+        response = self.client.post("/api/ai/faq/", {"question": "What is SecureDeploy?"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {"answer": "FAQ answer"})
+        model.assert_called_once()
+
+    @patch("main_app.faq.generate_reply")
+    def test_invalid_faq_questions(self, model):
+        for question in ("", " " , "x" * 1001):
+            self.assertEqual(self.client.post("/api/ai/faq/", {"question": question}).status_code, 400)
+        model.assert_not_called()
+
+    @patch("main_app.faq.generate_reply", side_effect=AIServiceError())
+    def test_faq_failure(self, model):
+        self.assertEqual(self.client.post("/api/ai/faq/", {"question": "Help"}).status_code, 503)
+
+    def test_explainer_ownership(self):
+        self.assertEqual(self.client.post(self.url, {}).status_code, 401)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.post(self.url, {}).status_code, 404)
+        self.model.assert_not_called()
+
+    def test_explanation_cached_and_redacted(self):
+        self.client.force_authenticate(self.owner)
+        first = self.client.post(self.url, {})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.data, {"finding_id": self.finding.pk, "answer": "Explanation"})
+        self.assertEqual(self.client.post(self.url, {}).data, first.data)
+        self.model.assert_called_once()
+        context = json.loads(self.model.call_args.kwargs["message"])
+        self.assertEqual(context["finding_data"]["description"], "password=abcd********")
+        self.finding.refresh_from_db()
+        self.assertEqual(self.finding.description, "password=abcd12345678")
+        self.assertEqual(self.finding.ai_explanation, "Explanation")
+
+    def test_followup_preserves_saved_explanation(self):
+        self.finding.ai_explanation = "Saved"
+        self.finding.save()
+        self.client.force_authenticate(self.owner)
+        response = self.client.post(self.url, {"question": "How to fix?"})
+        self.assertEqual(response.data["answer"], "Explanation")
+        self.model.assert_called_once()
+        self.finding.refresh_from_db()
+        self.assertEqual(self.finding.ai_explanation, "Saved")
+
+    def test_free_text_fields_are_redacted_without_changing_database(self):
+        self.finding.title = "Bearer abcd12345678"
+        self.finding.file = "api_key=abcd12345678"
+        self.finding.rule_id = "token=abcd12345678"
+        self.finding.cwes = ["secret=abcd12345678"]
+        self.finding.save()
+        context = finding_context(self.finding)
+        self.assertNotIn("abcd12345678", json.dumps(context))
+        self.finding.refresh_from_db()
+        self.assertEqual(self.finding.title, "Bearer abcd12345678")
+
+    def test_private_key_redacted_before_summary_truncation(self):
+        self.finding.description = (
+            "-----BEGIN PRIVATE KEY-----\n" + "sensitive" * 100 +
+            "\n-----END PRIVATE KEY-----"
+        )
+        self.finding.save()
+        summarize_scan(self.scan)
+        context = json.loads(self.model.call_args.kwargs["message"])
+        description = context["summarized_findings"][0]["description"]
+        self.assertEqual(description, "----" + "*" * 496)
+
+    def test_oversized_finding(self):
+        self.finding.description = "normal text " * 2000
+        self.finding.save()
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.post(self.url, {}).status_code, 503)
+        self.model.assert_not_called()
+
+    def test_empty_summary(self):
+        self.finding.delete()
+        self.assertEqual(summarize_scan(self.scan), "")
+        self.model.assert_not_called()
+
+    def test_summary_counts_limit_order_redaction_and_reuse(self):
+        for severity in ("info", "low", "medium", "high", "critical"):
+            for number in range(7):
+                Finding.objects.create(scan=self.scan, tool="sample", severity=severity,
+                    title="token=abcd12345678", description="secret=abcd12345678")
+        self.assertEqual(summarize_scan(self.scan), "Explanation")
+        context = json.loads(self.model.call_args.kwargs["message"])
+        self.assertEqual(context["total_findings"], 36)
+        self.assertEqual(context["severity_counts"], {"info": 7, "low": 7, "medium": 7, "high": 8, "critical": 7})
+        details = context["summarized_findings"]
+        self.assertEqual(len(details), 30)
+        ranks = ["critical", "high", "medium", "low", "info"]
+        self.assertEqual([item["severity"] for item in details],
+                         sorted([item["severity"] for item in details], key=ranks.index))
+        self.assertNotIn("abcd12345678", self.model.call_args.kwargs["message"])
+        fresh = Scan.objects.get(pk=self.scan.pk)
+        self.assertEqual(summarize_scan(fresh), "Explanation")
+        self.model.assert_called_once()
+
+    def test_summary_failure_still_creates_report(self):
+        self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
+        self.enterContext(patch("main_app.tasks.summarize_scan", side_effect=RuntimeError("unexpected")))
+        with self.assertLogs("main_app.tasks", level="ERROR"):
+            run_scan.run(self.scan.pk)
+        report = Report.objects.get(scan=self.scan)
+        with report.pdf_file.open("rb") as pdf:
+            self.assertEqual(pdf.read(5), b"%PDF-")
+
+
+class GeminiClientTests(SimpleTestCase):
+    def setUp(self):
+        self.enterContext(patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}))
+        self.open = self.enterContext(patch("main_app.ai.urlopen"))
+        self.sleep = self.enterContext(patch("main_app.ai.time.sleep"))
+
+    def response(self, reason="STOP"):
+        from unittest.mock import MagicMock
+        response = MagicMock()
+        response.__enter__.return_value = BytesIO(json.dumps({
+            "candidates": [{"finishReason": reason, "content": {"parts": [{"text": "Reply"}]}}]
+        }).encode())
+        return response
+
+    def reply(self):
+        return generate_reply(model="test", instructions="Test", message="Hello")
+
+    def test_transient_http_retry(self):
+        for code in (429, 500, 503, 599):
+            with self.subTest(code=code):
+                self.open.reset_mock()
+                self.sleep.reset_mock()
+                self.open.side_effect = [HTTPError("url", code, "error", {}, None), self.response()]
+                self.assertEqual(self.reply(), "Reply")
+                self.assertEqual(self.open.call_count, 2)
+                self.sleep.assert_called_once_with(1)
+                self.assertTrue(all(call.kwargs["timeout"] == 30 for call in self.open.call_args_list))
+
+    def test_other_http_errors_not_retried(self):
+        for code in (400, 401, 403, 404):
+            self.open.reset_mock()
+            self.open.side_effect = HTTPError("url", code, "error", {}, None)
+            with self.assertRaisesMessage(AIServiceError, f"Gemini returned HTTP {code}."):
+                self.reply()
+            self.open.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_timeout_retry(self):
+        for error in (TimeoutError(), URLError(TimeoutError())):
+            self.open.side_effect = [error, self.response()]
+            self.assertEqual(self.reply(), "Reply")
+
+    def test_retry_exhaustion(self):
+        self.open.side_effect = TimeoutError()
+        with self.assertRaisesMessage(AIServiceError, "Could not read a response from Gemini."):
+            self.reply()
+        self.assertEqual(self.open.call_count, 2)
+
+    def test_http_retry_exhaustion(self):
+        self.open.side_effect = HTTPError("url", 503, "error", {}, None)
+        with self.assertRaisesMessage(AIServiceError, "Gemini returned HTTP 503."):
+            self.reply()
+        self.assertEqual(self.open.call_count, 2)
+        self.sleep.assert_called_once_with(1)
+
+    def test_connection_error_not_retried(self):
+        self.open.side_effect = URLError("connection refused")
+        with self.assertRaises(AIServiceError):
+            self.reply()
+        self.open.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_max_tokens_text(self):
+        self.open.return_value = self.response("MAX_TOKENS")
+        self.assertEqual(self.reply(), "Reply")
 
 
 class AuthFlowTests(APITestCase):
