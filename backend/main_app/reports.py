@@ -25,6 +25,9 @@ def build_report_pdf(scan):
     ]
 
     findings = list(scan.findings.order_by("pk"))
+    summary = scan.ai_summary or "AI summary unavailable."
+    sections.insert(-1, Paragraph("AI-generated overview", styles["Heading2"]))
+    sections.insert(-1, Paragraph(escape(summary).replace("\n", "<br/>"), styles["BodyText"]))
     if not findings:
         sections.append(Paragraph("No findings recorded.", styles["BodyText"]))
 
@@ -34,6 +37,18 @@ def build_report_pdf(scan):
         sections.append(
             Paragraph(escape(finding.description), styles["BodyText"])
         )
+        details = (
+            f"Finding #{finding.pk} | Tool: {finding.tool} | "
+            f"Location: {finding.file}:{finding.line or ''} | "
+            f"CVE: {finding.cve} | CWE: {finding.cwe}"
+        )
+        sections.append(Paragraph(escape(details), styles["BodyText"]))
+        if finding.ai_explanation:
+            sections.append(Paragraph("AI explanation", styles["Heading3"]))
+            sections.append(Paragraph(
+                escape(finding.ai_explanation).replace("\n", "<br/>"),
+                styles["BodyText"],
+            ))
 
     SimpleDocTemplate(buffer).build(sections)
     return ContentFile(buffer.getvalue())

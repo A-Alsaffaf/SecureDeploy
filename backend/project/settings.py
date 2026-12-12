@@ -17,6 +17,8 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / '.env')
+LANDING_BOT_MODEL = os.getenv("LANDING_BOT_MODEL", "gemini-3.1-flash-lite")
+SCAN_BOT_MODEL = os.getenv("SCAN_BOT_MODEL", "gemini-3.1-flash-lite")
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
 
 SECRET_KEY = os.getenv('SECRET_KEY', 'dev-only-change-me')

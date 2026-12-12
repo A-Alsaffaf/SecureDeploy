@@ -2,9 +2,13 @@ from django.urls import path
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from . import views
+from .faq import FAQView
+from .scan_ai import FindingExplanationView
 
 # Mounted under /api/ in project/urls.py
 urlpatterns = [
+    path('findings/<int:pk>/explain/', FindingExplanationView.as_view(), name='finding-explain'),
+    path('ai/faq/', FAQView.as_view(), name='ai-faq'),
     path('auth/signup/', views.SignUpView.as_view()),
     path('auth/login/', TokenObtainPairView.as_view()),   # {username, password} -> {access, refresh}
     path('auth/google/', views.GoogleSignInView.as_view()),
