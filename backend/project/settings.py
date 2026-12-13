@@ -187,3 +187,17 @@ CELERY_TIMEZONE = TIME_ZONE
 # Scan workspaces and runner ('docker' or 'fake')
 SCAN_WORKSPACE = os.getenv('SCAN_WORKSPACE', str(BASE_DIR / 'scan-workspaces'))
 SCAN_RUNNER = os.getenv('SCAN_RUNNER', 'fake')
+
+# Tool containers (Semgrep, ...): pinned image, offline rules file and sandbox limits
+SEMGREP_IMAGE = os.getenv(
+    'SEMGREP_IMAGE',
+    'semgrep/semgrep@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8',
+)
+SEMGREP_RULES_PATH = os.getenv(
+    'SEMGREP_RULES_PATH', str(BASE_DIR.parent / 'infra' / 'semgrep' / 'p-default.yml'))
+TOOL_MEMORY_LIMIT = os.getenv('TOOL_MEMORY_LIMIT', '4g')
+TOOL_CPUS = float(os.getenv('TOOL_CPUS', '2'))
+TOOL_PIDS_LIMIT = int(os.getenv('TOOL_PIDS_LIMIT', '128'))
+TOOL_TIMEOUT_SECONDS = int(os.getenv('TOOL_TIMEOUT_SECONDS', '300'))
+TOOL_RUN_USER = os.getenv('TOOL_RUN_USER', '1000:1000')
+MAX_TOOL_OUTPUT_BYTES = int(os.getenv('MAX_TOOL_OUTPUT_BYTES', str(50 * 1024 * 1024)))

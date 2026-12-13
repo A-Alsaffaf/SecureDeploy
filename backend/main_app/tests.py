@@ -15,6 +15,15 @@ from django.test import SimpleTestCase, override_settings
 from .models import Finding, Project, Report, Scan
 from .tasks import run_scan
 from .workspace import UnsafeArchiveError, cleanup_workspace, extract_project_zip, workspace_path
+import os
+import shutil
+from types import SimpleNamespace
+from unittest import skipUnless
+
+import requests
+from django.conf import settings
+from docker.errors import APIError, DockerException, ImageNotFound
+from .tool_runner import read_json_output, run_tool_container
 
 PW = 'S3cure-pass!'
 
@@ -775,3 +784,286 @@ class ExtractProjectZipTests(SimpleTestCase):
         self.assertFalse(workspace_path(4).exists())
         cleanup_workspace(4)  # second call must not fail
 
+
+class FakeLeftover:
+    def __init__(self):
+        self.removed = False
+
+    def remove(self, force=False):
+        self.removed = True
+
+
+class FakeContainer:
+    def __init__(self, owner, kwargs):
+        self.owner = owner
+        self.out = next(Path(src) for src, v in kwargs['volumes'].items() if v['bind'] == '/out')
+        self.status = 'created'
+        self.killed = self.removed = False
+
+    @property
+    def attrs(self):
+        code = 137 if self.killed else self.owner.exit_code
+        return {'State': {'ExitCode': code, 'OOMKilled': self.owner.oom}}
+
+    def start(self):
+        self.status = 'running'
+        if self.owner.link_to:
+            os.symlink(self.owner.link_to, self.out / 'semgrep.json')
+        elif self.owner.output is not None:
+            (self.out / 'semgrep.json').write_text(self.owner.output)
+
+    def wait(self, timeout=None):
+        self.owner.wait_timeout = timeout
+        if self.owner.wait_error:
+            raise self.owner.wait_error
+        if self.owner.hang and not self.killed:
+            raise requests.exceptions.ReadTimeout()
+        self.status = 'exited'
+
+    def reload(self):
+        pass
+
+    def logs(self, tail=20, stdout=True, stderr=True):
+        return b'boom\nline2'
+
+    def kill(self):
+        self.killed = True
+        self.status = 'exited'
+
+    def remove(self, force=False):
+        self.removed = True
+
+
+class FakeDocker:
+    """Stands in for docker.from_env(): records what the runner asks for."""
+
+    def __init__(self, exit_code=0, oom=False, output='{"results": []}', hang=False,
+                 create_error=None, link_to=None, wait_error=None, leftovers=()):
+        self.exit_code, self.oom, self.output = exit_code, oom, output
+        self.hang, self.create_error, self.link_to = hang, create_error, link_to
+        self.wait_error, self.leftovers = wait_error, list(leftovers)
+        self.created = self.container = self.wait_timeout = self.list_filters = None
+        self.containers = self  # so fake.containers.create(...) works
+
+    def create(self, **kwargs):
+        if self.create_error:
+            raise self.create_error
+        self.created = kwargs
+        self.container = FakeContainer(self, kwargs)
+        return self.container
+
+    def list(self, all=False, filters=None):
+        self.list_filters = filters
+        return list(self.leftovers)
+
+
+class ToolRunnerTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.workspace = self.base / 'ws'
+        self.workdir = self.workspace / '5'
+        (self.workdir / 'code').mkdir(parents=True)
+        (self.workdir / 'code' / 'app.py').write_text('x = 1')
+        self.rules = self.base / 'p-default.yml'
+        self.rules.write_text('rules: []')
+        user = f'{os.getuid()}:{os.getgid()}' if hasattr(os, 'getuid') else '1000:1000'
+        override = override_settings(SCAN_WORKSPACE=str(self.workspace),
+                                     SEMGREP_RULES_PATH=str(self.rules), TOOL_RUN_USER=user)
+        override.enable()
+        self.addCleanup(override.disable)
+        self.rule = SimpleNamespace(tool='semgrep', timeout_seconds=60)
+
+    def run_with(self, workdir=None, **options):
+        fake = FakeDocker(**options)
+        with patch('main_app.tool_runner.docker.from_env', return_value=fake):
+            result = run_tool_container(self.rule, workdir or self.workdir)
+        return result, fake
+
+    def assertFailed(self, result, code):
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error_code, code)
+        self.assertIn(code, result.error_message)
+        self.assertNotIn(str(self.base), result.error_message)  # no server paths in messages
+
+    def can_symlink(self):
+        try:
+            os.symlink(self.rules, self.base / 'probe')
+        except OSError:
+            self.skipTest('this system cannot create symlinks')
+
+    def test_container_is_created_with_exactly_the_locked_down_options(self):
+        result, fake = self.run_with()
+        kw = fake.created
+        self.assertIn('@sha256:', kw['image'])
+        self.assertEqual(kw['image'], settings.SEMGREP_IMAGE)
+        self.assertEqual(kw['network_mode'], 'none')
+        self.assertTrue(kw['read_only'])
+        self.assertEqual(kw['tmpfs'], {'/tmp': ''})
+        self.assertEqual(kw['environment'], {'HOME': '/tmp'})
+        self.assertEqual(kw['cap_drop'], ['ALL'])
+        self.assertEqual(kw['security_opt'], ['no-new-privileges'])
+        self.assertEqual(kw['user'], settings.TOOL_RUN_USER)
+        self.assertEqual(kw['mem_limit'], settings.TOOL_MEMORY_LIMIT)
+        self.assertEqual(kw['memswap_limit'], kw['mem_limit'])
+        self.assertEqual(kw['pids_limit'], settings.TOOL_PIDS_LIMIT)
+        self.assertEqual(kw['nano_cpus'], int(settings.TOOL_CPUS * 1_000_000_000))
+        self.assertIn('--disable-version-check', kw['command'])
+        self.assertIn('--metrics=off', kw['command'])
+        self.assertEqual(kw['labels'], {'securedeploy': 'tool-run', 'securedeploy.scan': '5'})
+        self.assertEqual({v['bind']: v['mode'] for v in kw['volumes'].values()},
+                         {'/src/target': 'ro', '/rules/p-default.yml': 'ro', '/out': 'rw'})
+        self.assertEqual(set(kw['volumes']), {str((self.workdir / 'code').resolve()),
+                                              str(self.rules.resolve()),
+                                              str((self.workdir / 'out').resolve())})
+
+    def test_success_returns_ok_and_the_output_path(self):
+        result, fake = self.run_with(output='{"results": [{"check_id": "x"}]}')
+        self.assertTrue(result.ok)
+        self.assertEqual(result.output_path, (self.workdir / 'out').resolve() / 'semgrep.json')
+        self.assertEqual(read_json_output(result.output_path)['results'][0]['check_id'], 'x')
+        self.assertTrue(fake.container.removed)
+
+    def test_oom_killed_fails_even_though_a_valid_empty_json_exists(self):
+        result, fake = self.run_with(oom=True, exit_code=137)
+        self.assertFailed(result, 'SD-TOOL-OOM')
+        self.assertTrue(result.oom_killed)
+        self.assertTrue((self.workdir / 'out' / 'semgrep.json').exists())  # it was there; we ignored it
+        self.assertTrue(fake.container.removed)
+
+    def test_exit_137_and_other_non_zero_exit_codes_fail(self):
+        for code, expected in ((137, 'SD-TOOL-KILLED'), (2, 'SD-TOOL-EXIT'), (1, 'SD-TOOL-EXIT')):
+            with self.subTest(exit_code=code):
+                result, fake = self.run_with(exit_code=code)
+                self.assertFailed(result, expected)
+                self.assertEqual(result.exit_code, code)
+                self.assertTrue(fake.container.removed)
+
+    def test_timeout_kills_and_removes_the_container(self):
+        result, fake = self.run_with(hang=True)
+        self.assertFailed(result, 'SD-TOOL-TIMEOUT')
+        self.assertTrue(result.timed_out)
+        self.assertTrue(fake.container.killed)
+        self.assertTrue(fake.container.removed)
+
+    def test_docker_error_while_waiting_returns_a_failed_result(self):
+        result, fake = self.run_with(wait_error=APIError('boom'))
+        self.assertFailed(result, 'SD-TOOL-DOCKER')
+        self.assertTrue(fake.container.removed)
+
+    def test_rule_timeout_above_the_celery_limit_is_clamped(self):
+        self.rule = SimpleNamespace(tool='semgrep', timeout_seconds=900)
+        result, fake = self.run_with()
+        self.assertEqual(fake.wait_timeout, settings.CELERY_TASK_SOFT_TIME_LIMIT - 30)
+
+    def test_default_tool_timeout_is_below_the_celery_soft_limit(self):
+        self.assertLess(settings.TOOL_TIMEOUT_SECONDS, settings.CELERY_TASK_SOFT_TIME_LIMIT - 30)
+        self.rule = SimpleNamespace(tool='semgrep', timeout_seconds=None)
+        result, fake = self.run_with()
+        self.assertEqual(fake.wait_timeout, settings.TOOL_TIMEOUT_SECONDS)
+
+    def test_failure_logs_the_container_output_but_not_in_the_message(self):
+        with self.assertLogs('main_app.tool_runner', 'WARNING') as logs:
+            result, _ = self.run_with(exit_code=2)
+        self.assertTrue(any('boom' in line for line in logs.output))
+        self.assertNotIn('boom', result.error_message)
+
+    def test_leftover_containers_of_the_same_scan_are_removed_first(self):
+        old = FakeLeftover()
+        result, fake = self.run_with(leftovers=[old])
+        self.assertTrue(old.removed)
+        self.assertEqual(fake.list_filters, {'label': 'securedeploy.scan=5'})
+        self.assertTrue(result.ok)
+
+    def test_stale_output_from_an_earlier_try_is_never_used(self):
+        (self.workdir / 'out').mkdir()
+        (self.workdir / 'out' / 'semgrep.json').write_text('{"results": []}')
+        result, _ = self.run_with(output=None)  # the container writes nothing this time
+        self.assertFailed(result, 'SD-TOOL-OUTPUT-MISSING')
+
+    def test_docker_down_image_missing_and_rules_missing_fail_without_raising(self):
+        with patch('main_app.tool_runner.docker.from_env', side_effect=DockerException('down')):
+            self.assertFailed(run_tool_container(self.rule, self.workdir), 'SD-TOOL-DOCKER')
+        result, fake = self.run_with(create_error=ImageNotFound('missing'))
+        self.assertFailed(result, 'SD-TOOL-IMAGE')
+        with override_settings(SEMGREP_RULES_PATH=str(self.base / 'nope.yml')):
+            result, fake = self.run_with()
+        self.assertFailed(result, 'SD-TOOL-CONFIG')
+        self.assertIsNone(fake.created)
+
+    def test_unsupported_tool_and_bad_run_user_are_refused(self):
+        self.rule = SimpleNamespace(tool='trivy', timeout_seconds=60)
+        result, fake = self.run_with()
+        self.assertFailed(result, 'SD-TOOL-UNSUPPORTED')
+        self.rule = SimpleNamespace(tool='semgrep', timeout_seconds=60)
+        for bad in ('0:0', 'abc', '1000'):
+            with self.subTest(user=bad), override_settings(TOOL_RUN_USER=bad):
+                result, fake = self.run_with()
+                self.assertFailed(result, 'SD-TOOL-CONFIG')
+                self.assertIsNone(fake.created)
+
+    def test_workdir_outside_the_workspace_is_refused_before_any_container(self):
+        elsewhere = self.base / 'elsewhere' / '5'
+        (elsewhere / 'code').mkdir(parents=True)
+        for bad in (self.workspace / '..' / 'evil' / '5', elsewhere, self.workspace):
+            with self.subTest(workdir=str(bad)):
+                result, fake = self.run_with(workdir=bad)
+                self.assertFailed(result, 'SD-TOOL-PATH')
+                self.assertIsNone(fake.created)
+
+    def test_invalid_scan_ids_are_refused(self):
+        for name in ('abc', '-1', '5.0', '12/../x'):
+            with self.subTest(name=name):
+                (self.workspace / name).mkdir(parents=True, exist_ok=True)
+                (self.workspace / name / 'code').mkdir(exist_ok=True)
+                result, fake = self.run_with(workdir=self.workspace / name)
+                self.assertFailed(result, 'SD-TOOL-SCANID')
+                self.assertIsNone(fake.created)
+
+    def test_symlinked_code_dir_is_refused(self):
+        self.can_symlink()
+        shutil.rmtree(self.workdir / 'code')
+        (self.base / 'real').mkdir()
+        os.symlink(self.base / 'real', self.workdir / 'code', target_is_directory=True)
+        result, fake = self.run_with()
+        self.assertFailed(result, 'SD-TOOL-PATH')
+        self.assertIsNone(fake.created)
+
+    def test_symlinked_output_is_rejected_and_never_read(self):
+        self.can_symlink()
+        secret = self.base / 'secret.json'
+        secret.write_text('{"leak": 1}')
+        with patch('main_app.tool_runner.json.loads') as loads:
+            result, _ = self.run_with(link_to=secret)
+        self.assertFailed(result, 'SD-TOOL-OUTPUT-UNSAFE')
+        loads.assert_not_called()
+
+    @override_settings(MAX_TOOL_OUTPUT_BYTES=10)
+    def test_oversized_output_is_rejected(self):
+        result, _ = self.run_with(output='{"results": []}')
+        self.assertFailed(result, 'SD-TOOL-OUTPUT-SIZE')
+
+    def test_invalid_or_non_object_json_is_rejected(self):
+        for text in ('not json', '[]', '"text"'):
+            with self.subTest(text=text):
+                result, _ = self.run_with(output=text)
+                self.assertFailed(result, 'SD-TOOL-OUTPUT-JSON')
+
+
+@skipUnless(shutil.which('docker') and settings.SCAN_RUNNER == 'docker'
+            and Path(settings.SEMGREP_RULES_PATH).is_file(),
+            'needs Docker, SCAN_RUNNER=docker and infra/semgrep/p-default.yml')
+class ToolRunnerDockerTests(SimpleTestCase):
+    def test_real_semgrep_run_on_a_tiny_project(self):
+        with TemporaryDirectory() as tmp:
+            workdir = Path(tmp) / 'ws' / '9'
+            (workdir / 'code').mkdir(parents=True)
+            (workdir / 'code' / 'app.py').write_text('print("hello")\n')
+            user = f'{os.getuid()}:{os.getgid()}' if hasattr(os, 'getuid') else '1000:1000'
+            with override_settings(SCAN_WORKSPACE=str(Path(tmp) / 'ws'), TOOL_RUN_USER=user):
+                result = run_tool_container(SimpleNamespace(tool='semgrep', timeout_seconds=300), workdir)
+            if result.error_code == 'SD-TOOL-IMAGE':
+                self.skipTest('the pinned Semgrep image is not pulled on this machine')
+            self.assertTrue(result.ok, result.error_message)
+            self.assertIsInstance(read_json_output(result.output_path)['results'], list)
