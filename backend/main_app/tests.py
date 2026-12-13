@@ -1,15 +1,20 @@
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase, APITransactionTestCase
+import io
+import json
+import zipfile
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 User = get_user_model()
 
 from django.contrib.auth import get_user_model
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 
 from .models import Finding, Project, Report, Scan
 from .tasks import run_scan
+from .workspace import UnsafeArchiveError, cleanup_workspace, extract_project_zip, workspace_path
 
 PW = 'S3cure-pass!'
 
@@ -426,3 +431,347 @@ class FindingRouteTests(APITestCase):
         self.assertEqual(self.client.patch(url, {'status': 'fixed'}, format='json').status_code, 405)
         self.assertEqual(self.client.delete(url).status_code, 405)
         self.assertEqual(self.client.post(f'/api/scans/{self.scan.id}/findings/', {}, format='json').status_code, 405)
+
+
+def make_zip(path, entries):
+    """Write a ZIP to `path`. entries: {name: bytes} or {name: ZipInfo-with-bytes tuple}."""
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for name, data in entries.items():
+            if isinstance(data, tuple):
+                zf.writestr(data[0], data[1])
+            else:
+                zf.writestr(name, data)
+
+
+BIG_ZIP_ENTRIES = 70_000
+
+
+class ExtractProjectZipTests(SimpleTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        buffer = io.BytesIO()  # built once: more than 65,535 entries makes Python write zip64 records
+        make_zip(buffer, {f'f{i}.py': b'x' for i in range(BIG_ZIP_ENTRIES)})
+        cls.big_zip = buffer.getvalue()
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.zip = self.base / 'upload.zip'
+        settings_override = override_settings(SCAN_WORKSPACE=str(self.base / 'ws'))
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
+
+    def assertRejected(self, code, scan_id=1):
+        with self.assertRaises(UnsafeArchiveError) as ctx:
+            extract_project_zip(self.zip, scan_id)
+        self.assertEqual(ctx.exception.code, code)
+        message = str(ctx.exception)
+        self.assertIn(code, message)
+        self.assertIn('Nothing was extracted or scanned.', message)
+        self.assertFalse(workspace_path(scan_id).exists())  # nothing left behind
+        return message
+
+    def extract(self, entries, scan_id=1):
+        make_zip(self.zip, entries)
+        return extract_project_zip(self.zip, scan_id)
+
+    def files_in(self, result):
+        return sorted(p.relative_to(result.code_dir).as_posix() for p in result.code_dir.rglob('*') if p.is_file())
+
+    def ignored(self, result):
+        return {(row['rule'], row['folder']) for row in result.coverage['ignored']}
+
+    def symlink(self, name):
+        info = zipfile.ZipInfo(name)
+        info.external_attr = 0o120777 << 16
+        return info
+
+    def test_extracts_files_into_code_dir(self):
+        result = self.extract({'app.py': b'print(1)', 'src/util.py': b'x = 1'}, 7)
+        self.assertEqual(result.code_dir, workspace_path(7) / 'code')
+        self.assertEqual((result.code_dir / 'src' / 'util.py').read_bytes(), b'x = 1')
+        self.assertEqual((result.files, result.bytes, result.skipped), (2, 13, 0))
+        self.assertEqual(result.coverage['ignored'], [])
+
+    def test_path_traversal_is_rejected_and_nothing_is_written_outside(self):
+        make_zip(self.zip, {'ok.py': b'1', 'x': ('../../evil.txt', b'pwned')})
+        self.assertRejected('SD-ZIP-PATH')
+        self.assertFalse((self.base / 'evil.txt').exists())
+        self.assertFalse((self.base / 'ws' / 'evil.txt').exists())
+
+    def test_absolute_drive_and_backslash_paths_are_rejected(self):
+        for bad in ('/etc/cron.d/x', 'C:/Windows/x.txt', '..\\evil.txt'):
+            make_zip(self.zip, {'x': (bad, b'1')})
+            self.assertRejected('SD-ZIP-PATH')
+
+    def test_traversal_inside_an_ignored_folder_is_still_rejected(self):
+        make_zip(self.zip, {'x': ('node_modules/../../evil', b'1'), 'a.py': b'1'})
+        self.assertRejected('SD-ZIP-PATH')
+
+    def test_symlink_in_kept_code_is_rejected_with_a_helpful_message(self):
+        make_zip(self.zip, {
+            'a': (self.symlink('docs/CLAUDE.md'), '/etc/passwd'),
+            'b': (self.symlink('docs/b.md'), '/etc/passwd'),
+            'c': (self.symlink('docs/c.md'), '/etc/passwd'),
+            'app.py': b'1',
+        })
+        message = self.assertRejected('SD-ZIP-SYMLINK')
+        self.assertIn('3 symbolic links', message)
+        self.assertIn("'docs/CLAUDE.md'", message)
+        self.assertIn('Fix:', message)
+
+    def test_symlinks_in_node_modules_do_not_reject_the_zip(self):
+        result = self.extract({
+            'app.js': b'1',
+            'node_modules/.bin/tool': (self.symlink('node_modules/.bin/tool'), '../tool/cli.js'),
+        })
+        self.assertEqual(self.files_in(result), ['app.js'])
+
+    def test_encrypted_entry_is_rejected(self):
+        make_zip(self.zip, {'secret.txt': b'1'})
+        data = bytearray(self.zip.read_bytes())
+        central = data.index(b'PK\x01\x02')
+        data[central + 8] |= 0x1  # "encrypted" bit in the general purpose flags
+        self.zip.write_bytes(bytes(data))
+        self.assertRejected('SD-ZIP-ENCRYPTED')
+
+    @override_settings(SCAN_MAX_FILES=2)
+    def test_too_many_files(self):
+        make_zip(self.zip, {f'f{i}.py': b'1' for i in range(3)})
+        self.assertRejected('SD-ZIP-FILES')
+
+    @override_settings(SCAN_MAX_ENTRIES=2)
+    def test_too_many_entries_is_rejected_before_the_zip_is_parsed(self):
+        make_zip(self.zip, {f'f{i}.py': b'1' for i in range(3)})
+        with patch('main_app.workspace.zipfile.ZipFile', side_effect=AssertionError('parsed')):
+            self.assertRejected('SD-ZIP-ENTRIES')
+
+    def test_zip64_zip_over_the_entry_limit_is_rejected_by_the_early_check(self):
+        self.zip.write_bytes(self.big_zip)
+        with override_settings(SCAN_MAX_ENTRIES=66_000), \
+                patch('main_app.workspace.zipfile.ZipFile', side_effect=AssertionError('parsed')):
+            self.assertRejected('SD-ZIP-ENTRIES')
+
+    @override_settings(SCAN_MAX_FILES=100_000)
+    def test_zip64_zip_under_the_entry_limit_is_accepted(self):
+        # Writing 70,000 real files takes about a minute on Windows, so only the copy step is skipped.
+        self.zip.write_bytes(self.big_zip)
+        with patch('main_app.workspace._extract', return_value=0):
+            self.assertEqual(extract_project_zip(self.zip, 1).files, BIG_ZIP_ENTRIES)
+
+    def test_ignored_folders_are_capped_to_one_summary_row(self):
+        entries = {f'd{i}/node_modules/x.js': b'12' for i in range(150)}
+        entries['app.py'] = b'1'
+        result = self.extract(entries)
+        rows = result.coverage['ignored']
+        self.assertEqual(len(rows), 101)
+        self.assertEqual(rows[-1], {'rule': 'other', 'folder': '50 more folders', 'files': 50, 'bytes': 100})
+        self.assertEqual(result.skipped, 150)
+        self.assertEqual(self.files_in(result), ['app.py'])
+        self.assertEqual(json.loads(json.dumps(result.coverage)), result.coverage)
+
+    @override_settings(SCAN_MAX_UPLOAD_BYTES=10)
+    def test_upload_size_is_checked_first(self):
+        make_zip(self.zip, {'a.py': b'1' * 100})
+        self.assertRejected('SD-ZIP-UPLOAD-SIZE')
+
+    @override_settings(SCAN_MAX_FILE_BYTES=10)
+    def test_oversized_file_is_skipped_and_recorded_not_rejected(self):
+        result = self.extract({'big.txt': b'a' * 11, 'ok.py': b'1'})
+        self.assertEqual(self.files_in(result), ['ok.py'])
+        self.assertEqual(result.coverage['too_large'], [{'name': 'big.txt', 'bytes': 11}])
+
+    @override_settings(SCAN_MAX_FILE_BYTES=10)
+    def test_zip_with_only_oversized_files_has_nothing_to_scan(self):
+        make_zip(self.zip, {'big.txt': b'a' * 11})
+        self.assertRejected('SD-ZIP-EMPTY')
+
+    @override_settings(SCAN_MAX_TOTAL_BYTES=15)
+    def test_total_size_too_large(self):
+        make_zip(self.zip, {'a.txt': b'a' * 10, 'b.txt': b'b' * 10})
+        self.assertRejected('SD-ZIP-SIZE')
+
+    @override_settings(SCAN_MAX_TOTAL_BYTES=15)
+    def test_ignored_files_never_count_towards_the_total(self):
+        result = self.extract({'a.py': b'1', 'node_modules/big.js': b'x' * 100})
+        self.assertEqual(self.files_in(result), ['a.py'])
+
+    @override_settings(SCAN_RATIO_FLOOR_BYTES=1000)
+    def test_extreme_compression_ratio_is_rejected(self):
+        make_zip(self.zip, {'zeros.bin': b'\0' * 2_000_000})
+        self.assertRejected('SD-ZIP-RATIO')
+
+    @override_settings(SCAN_RATIO_FLOOR_BYTES=1000)
+    def test_small_highly_compressible_file_below_floor_is_fine(self):
+        self.assertEqual(self.extract({'a.txt': b'a' * 500, 'b.py': b'ok'}).files, 2)
+
+    def test_header_that_lies_about_size_is_rejected(self):
+        make_zip(self.zip, {'a.txt': b'a' * 5000})
+        data = bytearray(self.zip.read_bytes())
+        central = data.index(b'PK\x01\x02')
+        data[central + 24:central + 28] = (10).to_bytes(4, 'little')  # declared size
+        self.zip.write_bytes(bytes(data))
+        self.assertRejected('SD-ZIP-CORRUPT')
+
+    def test_bytes_written_are_counted_not_just_declared(self):
+        # Pretend the planning step was fooled by a lying header: the copy loop
+        # must still stop once more than the limit has really been written.
+        make_zip(self.zip, {'a.txt': b'a' * 100})
+        with zipfile.ZipFile(self.zip) as zf:
+            info = zf.infolist()[0]
+        with override_settings(SCAN_MAX_FILE_BYTES=50), \
+                patch('main_app.workspace._plan', return_value=([(info, ('a.txt',))], {})):
+            self.assertRejected('SD-ZIP-SIZE')
+
+    def test_duplicate_names_are_rejected_ignoring_case(self):
+        make_zip(self.zip, {'src/App.py': b'1', 'src/app.py': b'2'})
+        message = self.assertRejected('SD-ZIP-DUPLICATE')
+        self.assertIn("'src/app.py'", message)
+
+    def test_always_ignored_folders_are_skipped_and_recorded(self):
+        result = self.extract({
+            'src/app.js': b'1', 'package-lock.json': b'{}', 'requirements.txt': b'x==1',
+            'node_modules/lib/index.js': b'2', 'a/node_modules/x.js': b'3', '__pycache__/m.pyc': b'4',
+            'lib/site-packages/p.py': b'5', '.tox/t.py': b'6', '.venv/bin/python': b'7',
+            'pkg/.gradle/c.bin': b'8', '__MACOSX/._app.js': b'9', 'src/.DS_Store': b'0',
+        })
+        self.assertEqual(self.files_in(result), ['package-lock.json', 'requirements.txt', 'src/app.js'])
+        self.assertEqual(result.skipped, 9)
+        self.assertEqual(self.ignored(result), {
+            ('node_modules', 'node_modules'), ('node_modules', 'a/node_modules'), ('__pycache__', '__pycache__'),
+            ('site-packages', 'lib/site-packages'), ('.tox', '.tox'), ('.venv', '.venv'),
+            ('.gradle', 'pkg/.gradle'), ('__macosx', '__MACOSX'), ('.DS_Store', 'src/.DS_Store'),
+        })
+
+    def test_folder_names_are_matched_ignoring_case(self):
+        result = self.extract({'a.py': b'1', 'Node_Modules/x.js': b'2'})
+        self.assertEqual(self.files_in(result), ['a.py'])
+
+    def test_folders_that_used_to_be_ignored_are_now_kept(self):
+        entries = {
+            'dist/bundle.js': b'1', 'packages/a/b.js': b'2', 'static/lib.min.js': b'3', '.env': b'K=1',
+            '.env.local': b'K=2', '.idea/w.xml': b'4', '.vscode/s.json': b'5', 'venv/bin/python': b'6',
+        }
+        self.assertEqual(self.files_in(self.extract(entries)), sorted(entries))
+
+    def test_marker_folders_are_ignored_only_when_the_marker_is_present(self):
+        cases = [
+            ('target', 'pom.xml'), ('target', 'Cargo.toml'), ('target', 'build.sbt'),
+            ('build', 'build.gradle'), ('build', 'build.gradle.kts'),
+            ('build', 'settings.gradle'), ('build', 'settings.gradle.kts'),
+            ('bin', 'App.csproj'), ('obj', 'App.fsproj'), ('obj', 'App.vbproj'), ('bin', '.classpath'),
+        ]
+        for folder, marker in cases:
+            with self.subTest(folder=folder, marker=marker):
+                without = self.extract({'src/a.py': b'1', f'{folder}/out.bin': b'2'})
+                self.assertEqual(self.files_in(without), sorted(['src/a.py', f'{folder}/out.bin']))
+                with_marker = self.extract({'src/a.py': b'1', f'{folder}/out.bin': b'2', marker: b'x'})
+                self.assertEqual(self.files_in(with_marker), sorted(['src/a.py', marker]))
+                self.assertEqual(self.ignored(with_marker), {(folder, folder)})
+
+    def test_classpath_only_counts_for_bin(self):
+        result = self.extract({'.classpath': b'x', 'obj/out.bin': b'2'})
+        self.assertEqual(self.files_in(result), ['.classpath', 'obj/out.bin'])
+
+    def test_marker_must_be_in_the_parent_folder_and_nested_folders_work(self):
+        result = self.extract({
+            'app/pom.xml': b'x', 'app/target/a.class': b'1', 'target/b.class': b'2', 'other/target/c.class': b'3',
+        })
+        self.assertEqual(self.files_in(result), ['app/pom.xml', 'other/target/c.class', 'target/b.class'])
+        self.assertEqual(self.ignored(result), {('target', 'app/target')})
+
+    def test_vendor_rules_for_go_php_and_ruby(self):
+        go = {'go.mod': b'x', 'main.go': b'1', 'vendor/modules.txt': b'x', 'vendor/dep/d.go': b'2'}
+        self.assertEqual(self.files_in(self.extract(go)), ['go.mod', 'main.go'])
+        no_modules = {'go.mod': b'x', 'vendor/dep/d.go': b'2'}
+        self.assertEqual(self.files_in(self.extract(no_modules)), ['go.mod', 'vendor/dep/d.go'])
+        php = {'composer.json': b'{}', 'index.php': b'1', 'vendor/autoload.php': b'2', 'vendor/x/y.php': b'3'}
+        self.assertEqual(self.files_in(self.extract(php)), ['composer.json', 'index.php'])
+        no_autoload = {'composer.json': b'{}', 'vendor/x/y.php': b'3'}
+        self.assertEqual(self.files_in(self.extract(no_autoload)), ['composer.json', 'vendor/x/y.php'])
+        ruby = {'Gemfile': b'x', 'vendor/bundle/g.rb': b'1', 'vendor/mine/m.rb': b'2'}
+        result = self.extract(ruby)
+        self.assertEqual(self.files_in(result), ['Gemfile', 'vendor/mine/m.rb'])
+        self.assertEqual(self.ignored(result), {('vendor/bundle', 'vendor/bundle')})
+        no_gemfile = {'vendor/bundle/g.rb': b'1'}
+        self.assertEqual(self.files_in(self.extract(no_gemfile)), ['vendor/bundle/g.rb'])
+
+    def test_any_folder_with_pyvenv_cfg_is_ignored(self):
+        result = self.extract({'app.py': b'1', 'myenv/pyvenv.cfg': b'home=/x', 'myenv/lib/x.py': b'2'})
+        self.assertEqual(self.files_in(result), ['app.py'])
+        self.assertEqual(self.ignored(result), {('pyvenv.cfg', 'myenv')})
+
+    def test_git_folder_is_skipped_and_recorded(self):
+        result = self.extract({'a.py': b'1', '.git/config': b'x', '.git/HEAD': b'ref'})
+        self.assertEqual(self.files_in(result), ['a.py'])
+        self.assertTrue(result.coverage['git_history_skipped'])
+        self.assertTrue(result.coverage['git_folder_in_zip'])
+
+    def test_zip_without_git_folder_is_recorded_as_such(self):
+        result = self.extract({'a.py': b'1'})
+        self.assertTrue(result.coverage['git_history_skipped'])
+        self.assertFalse(result.coverage['git_folder_in_zip'])
+
+    def test_coverage_record_is_plain_json_with_counts(self):
+        with override_settings(SCAN_MAX_FILE_BYTES=10):
+            result = self.extract({'a.py': b'1', 'node_modules/a.js': b'12', 'node_modules/b.js': b'12',
+                                   'big.bin': b'z' * 11})
+        self.assertEqual(result.coverage['ignored'],
+                         [{'rule': 'node_modules', 'folder': 'node_modules', 'files': 2, 'bytes': 4}])
+        self.assertEqual(result.coverage['too_large'], [{'name': 'big.bin', 'bytes': 11}])
+        self.assertEqual(json.loads(json.dumps(result.coverage)), result.coverage)
+
+    def test_messages_never_show_control_or_bidi_characters(self):
+        evil = ['evil\u202egpj.exe', '\x07bell.py', 'zero\u200bwidth.py']
+        make_zip(self.zip, {name: (self.symlink(name), 'x') for name in evil})
+        with self.assertLogs('main_app.workspace', 'WARNING') as logs:
+            message = self.assertRejected('SD-ZIP-SYMLINK')
+        for raw in ('\u202e', '\x07', '\u200b'):
+            self.assertNotIn(raw, message)
+        self.assertIn("'evil?gpj.exe'", message)
+        self.assertIn('\\u202e', logs.output[0])  # the log keeps the name, escaped by repr()
+
+    def test_long_names_are_shortened_but_keep_the_extension(self):
+        name = 'a' * 200 + '.py'
+        make_zip(self.zip, {'x': (self.symlink(name), 'y')})
+        message = self.assertRejected('SD-ZIP-SYMLINK')
+        self.assertNotIn('a' * 100, message)
+        self.assertIn("....py'", message)
+
+    def test_nested_archive_is_just_a_file_and_never_opened(self):
+        inner = io.BytesIO()
+        make_zip(inner, {'deep.txt': b'secret'})
+        result = self.extract({'readme.md': b'hi', 'vendor_pack.zip': inner.getvalue()})
+        self.assertTrue((result.code_dir / 'vendor_pack.zip').is_file())
+        self.assertFalse((result.code_dir / 'deep.txt').exists())
+
+    def test_zip_with_only_archives_is_rejected(self):
+        make_zip(self.zip, {'inner.zip': b'PK\x03\x04junk'})
+        self.assertRejected('SD-ZIP-ARCHIVES')
+
+    def test_empty_or_all_ignored_zip_is_rejected(self):
+        make_zip(self.zip, {'node_modules/a.js': b'1'})
+        self.assertRejected('SD-ZIP-EMPTY')
+
+    def test_rar_and_non_zip_uploads_fail_with_clear_messages(self):
+        self.zip.write_bytes(b'Rar!\x1a\x07\x00' + b'0' * 20)
+        self.assertIn('Only ZIP files are supported for now', self.assertRejected('SD-ZIP-UNSUPPORTED'))
+        self.zip.write_bytes(b'just text, named .zip')
+        self.assertIn('not a valid ZIP', self.assertRejected('SD-ZIP-INVALID'))
+
+    def test_retry_replaces_leftover_workspace(self):
+        stale = workspace_path(3) / 'code'
+        stale.mkdir(parents=True)
+        (stale / 'old.txt').write_text('old')
+        result = self.extract({'new.py': b'1'}, 3)
+        self.assertFalse((result.code_dir / 'old.txt').exists())
+        self.assertTrue((result.code_dir / 'new.py').exists())
+
+    def test_cleanup_removes_workspace_and_tolerates_missing(self):
+        self.extract({'a.py': b'1'}, 4)
+        cleanup_workspace(4)
+        self.assertFalse(workspace_path(4).exists())
+        cleanup_workspace(4)  # second call must not fail
+
