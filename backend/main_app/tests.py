@@ -33,8 +33,16 @@ import requests
 from django.conf import settings
 from docker.errors import APIError, DockerException, ImageNotFound
 from .finding_store import save_findings
-from .stub_parsers import parse_semgrep_stub
-from .tool_runner import ToolError, ToolRunResult, read_json_output, read_jsonl_output, read_text_output, run_tool, run_tool_container
+from .parsers import parse_semgrep
+from .tool_runner import (
+    ToolError,
+    ToolRunResult,
+    read_json_output,
+    read_jsonl_output,
+    read_text_output,
+    run_tool,
+    run_tool_container,
+)
 
 PW = 'S3cure-pass!'
 
@@ -1528,7 +1536,7 @@ class ReadTextOutputTests(SimpleTestCase):
 
     def test_bad_utf8_is_replaced(self):
         lines, errors = read_text_output(self.write(b'/a\xff: Sig FOUND\n'))
-        self.assertEqual(lines, ['/a�: Sig FOUND'])
+        self.assertEqual(lines, ['/a : Sig FOUND'])
         self.assertEqual(errors, [])
 
     def test_nul_bytes_are_removed(self):
@@ -1667,7 +1675,7 @@ def semgrep_result(**over):
     return result
 
 
-class StubParserTests(SimpleTestCase):
+class SemgrepParserTests(SimpleTestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -1676,26 +1684,30 @@ class StubParserTests(SimpleTestCase):
     def parse(self, data):
         path = self.base / 'semgrep.json'
         path.write_text(json.dumps(data))
-        return parse_semgrep_stub(path)
+        return parse_semgrep(path)
 
     def test_fixture_gives_six_findings(self):
-        findings, errors = parse_semgrep_stub(FIXTURE)
+        findings, errors = parse_semgrep(FIXTURE)
         self.assertEqual(len(findings), 6)
         self.assertEqual({f['tool'] for f in findings}, {'semgrep'})
         first, raw = findings[0], json.loads(FIXTURE.read_text())['results'][0]
         self.assertEqual(first['rule_id'], raw['check_id'])
-        self.assertEqual(first['title'], raw['check_id'].rsplit('.', 1)[-1])
+        vulnerability_class = raw['extra']['metadata'].get('vulnerability_class')
+        expected_title = vulnerability_class[0] if vulnerability_class else raw['check_id'].rsplit('.', 1)[-1]
+        self.assertEqual(first['title'], expected_title)
         self.assertEqual(first['line'], raw['start']['line'])
         self.assertEqual(first['description'], raw['extra']['message'][:1000])
         self.assertEqual(first['cve'], '')
+        self.assertEqual(set(first), {'tool', 'rule_id', 'title', 'severity', 'cwe', 'cwes',
+                                      'cve', 'file', 'line', 'description'})
 
     def test_severity_mapping(self):
-        findings, _ = parse_semgrep_stub(FIXTURE)
+        findings, _ = parse_semgrep(FIXTURE)
         self.assertEqual(sorted(f['severity'] for f in findings),
                          ['high', 'high', 'info', 'info', 'medium', 'medium'])
 
     def test_cwe_handling(self):
-        findings, _ = parse_semgrep_stub(FIXTURE)
+        findings, _ = parse_semgrep(FIXTURE)
         self.assertEqual(findings[0]['cwe'], 'CWE-89')
         self.assertTrue(any(len(f['cwes']) > 1 for f in findings))
         for f in findings:
@@ -1706,7 +1718,7 @@ class StubParserTests(SimpleTestCase):
         self.assertEqual(findings[0]['cwes'], ['CWE-79'])
 
     def test_paths_are_relative(self):
-        findings, _ = parse_semgrep_stub(FIXTURE)
+        findings, _ = parse_semgrep(FIXTURE)
         for f in findings:
             self.assertFalse(f['file'].startswith('/'))
             self.assertNotIn('/src/target', f['file'])
@@ -1733,10 +1745,11 @@ class StubParserTests(SimpleTestCase):
         findings, _ = self.parse({'results': [semgrep_result(extra=extra)]})
         self.assertNotIn(marker, json.dumps(findings))
         data = json.loads(FIXTURE.read_text())
-        _, errors = parse_semgrep_stub(FIXTURE)
+        _, errors = parse_semgrep(FIXTURE)
         self.assertEqual(len(errors), len(data['errors']))
         for error in errors:
-            self.assertEqual(set(error), {'type', 'path'})
+            self.assertEqual(set(error), {'type', 'path', 'message'})
+            self.assertEqual(error['message'], 'Semgrep reported a tool error.')
         for raw in data['errors']:
             self.assertNotIn(raw['message'][:40], json.dumps(errors))
 
@@ -1744,8 +1757,9 @@ class StubParserTests(SimpleTestCase):
         valid = semgrep_result()
         findings, errors = self.parse({'results': [1, {}, {'check_id': 'x'}, valid]})
         self.assertEqual(len(findings), 1)
-        self.assertEqual([e['index'] for e in errors], [0, 1, 2])
         self.assertEqual({e['type'] for e in errors}, {'MalformedResult'})
+        self.assertTrue(all(e['message'] == 'The Semgrep result could not be parsed.' for e in errors))
+        self.assertTrue(all(set(e) == {'type', 'path', 'message'} for e in errors))
 
     def test_empty_and_odd_shapes(self):
         self.assertEqual(self.parse({'results': [], 'errors': []}), ([], []))
@@ -1753,13 +1767,16 @@ class StubParserTests(SimpleTestCase):
         self.assertEqual(self.parse({'results': 'no', 'errors': 5}), ([], []))
         _, errors = self.parse({'errors': [{'type': ['PartialParsing', ['x']], 'path': '/src/target/a.js',
                                             'message': 'code here'}, 7]})
-        self.assertEqual(errors, [{'type': 'PartialParsing', 'path': 'a.js'},
-                                  {'type': 'SemgrepError', 'path': ''}])
+        self.assertEqual(errors, [{'type': 'SemgrepError', 'path': 'a.js',
+                                   'message': 'Semgrep reported a tool error.'},
+                                  {'type': 'SemgrepError', 'path': '',
+                                   'message': 'Semgrep reported a tool error.'}])
 
     def test_too_many_errors_are_capped(self):
         _, errors = self.parse({'errors': [{'type': 'X'}] * 500})
         self.assertEqual(len(errors), 201)
-        self.assertEqual(errors[-1], {'type': 'TooManyErrors', 'count': 300})
+        self.assertEqual(errors[-1], {'type': 'TooManyErrors', 'path': '',
+                                      'message': 'Additional errors were omitted.'})
 
     def test_nul_is_removed(self):
         findings, _ = self.parse({'results': [semgrep_result(check_id='a\x00b.c\x00d')]})
@@ -1770,16 +1787,16 @@ class StubParserTests(SimpleTestCase):
         bad = self.base / 'bad.json'
         bad.write_text('not json')
         with self.assertRaises(ToolError):
-            parse_semgrep_stub(bad)
+            parse_semgrep(bad)
         with self.assertRaises(ToolError):
-            parse_semgrep_stub(self.base / 'missing.json')
+            parse_semgrep(self.base / 'missing.json')
         link = self.base / 'link.json'
         try:
             os.symlink(FIXTURE, link)
         except OSError:
             return
         with self.assertRaises(ToolError):
-            parse_semgrep_stub(link)
+            parse_semgrep(link)
 
 
 class FakeRunnerTests(SimpleTestCase):
@@ -1810,7 +1827,7 @@ class FakeRunnerTests(SimpleTestCase):
         self.assertEqual(result.exit_code, 0)
         self.assertEqual(result.output_path, self.workdir / 'out' / 'semgrep.json')
         self.assertEqual(result.output_path.read_bytes(), FIXTURE.read_bytes())
-        findings, _ = parse_semgrep_stub(result.output_path)
+        findings, _ = parse_semgrep(result.output_path)
         self.assertEqual(len(findings), 6)
 
     def test_bad_runner_name_is_refused(self):
@@ -1918,7 +1935,7 @@ class SaveFindingsTests(TestCase):
         self.assertEqual(list(Finding.objects.values_list('rule_id', flat=True)), ['rule.1'])
 
 
-class StubParserHostileTests(SimpleTestCase):
+class SemgrepParserHostileTests(SimpleTestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -1926,7 +1943,7 @@ class StubParserHostileTests(SimpleTestCase):
     def parse(self, results):
         path = Path(self.tmp.name) / 'semgrep.json'
         path.write_text(json.dumps({'results': results}))
-        return parse_semgrep_stub(path)
+        return parse_semgrep(path)
 
     def test_paths_going_up_or_absolute_become_errors(self):
         findings, errors = self.parse([semgrep_result(path='../../etc/passwd'),
@@ -1936,16 +1953,26 @@ class StubParserHostileTests(SimpleTestCase):
         self.assertEqual([e['type'] for e in errors], ['MalformedResult'] * 3)
         self.assertNotIn('passwd', json.dumps(errors))
 
+    def test_backslash_paths_are_normalized_and_checked(self):
+        findings, errors = self.parse([semgrep_result(path=r'\src\target\app\main.py')])
+        self.assertEqual(errors, [])
+        self.assertEqual(findings[0]['file'], 'app/main.py')
+
+        findings, errors = self.parse([semgrep_result(path=r'/src/target/..\..\etc\passwd')])
+        self.assertEqual(findings, [])
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]['path'], '')
+
     def test_nul_in_rule_id_is_removed(self):
         findings, _ = self.parse([semgrep_result(check_id='a\x00b.c\x00d')])
         self.assertEqual(findings[0]['rule_id'], 'ab.cd')
 
-    def test_message_that_is_a_dict_does_not_crash(self):
+    def test_non_text_message_is_reported_as_malformed(self):
         extra = {'message': {'a': 'b'}, 'severity': 'ERROR', 'metadata': {}}
         findings, errors = self.parse([semgrep_result(extra=extra)])
-        self.assertEqual(len(findings), 1)
-        self.assertIsInstance(findings[0]['description'], str)
-        self.assertEqual(errors, [])
+        self.assertEqual(findings, [])
+        self.assertEqual(errors, [{'type': 'MalformedResult', 'path': 'app/main.py',
+                                   'message': 'The Semgrep result could not be parsed.'}])
 
     def test_huge_line_number_becomes_none(self):
         findings, _ = self.parse([semgrep_result(start={'line': 99999999999}),

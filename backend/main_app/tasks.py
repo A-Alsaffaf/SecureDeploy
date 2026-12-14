@@ -10,7 +10,7 @@ from .finding_store import SEVERITY_ORDER, save_findings
 from .models import Scan, ScanRule
 from .reports import get_or_create_scan_report
 from .scan_ai import summarize_scan
-from .stub_parsers import parse_semgrep_stub
+from .parsers import parse_semgrep
 from .tool_runner import ToolError, run_tool
 from .workspace import UnsafeArchiveError, cleanup_workspace, extract_project_zip, workspace_path
 
@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 FINAL_STATUSES = ("completed", "partial", "failed")
 
 # tool name -> parser. A tool with no entry has no runner yet (it is recorded as skipped).
-PARSERS = {"semgrep": parse_semgrep_stub}
+PARSERS = {"semgrep": parse_semgrep}
 GENERIC_ERROR = "The scan failed unexpectedly (internal error)."
 SEMGREP_NOTE = "Semgrep skips its default folders (for example node_modules and .git)."
 
