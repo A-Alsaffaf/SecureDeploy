@@ -41,7 +41,7 @@ from .serializers import (
 )
 from .models import Finding, Report, Scan, ScanRule, Feedback, Project, User
 from .tasks import run_scan
-from rest_framework.parsers import MultiPartParser, FormParser
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
 
 
@@ -217,6 +217,15 @@ class ProjectListCreateView(generics.ListCreateAPIView):
         serializer.save(owner=self.request.user)
 
     
+
+
+class ProjectDetailView(generics.RetrieveUpdateDestroyAPIView):
+    serializer_class = ProjectSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get_queryset(self):
+        return Project.objects.filter(owner=self.request.user)
 
 
 class ScanListCreateView(generics.ListCreateAPIView):

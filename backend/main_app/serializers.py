@@ -4,11 +4,13 @@ serializers.py — handles user registration and user data.
 """
 
 from django.contrib.auth import get_user_model
+from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 from .models import Finding, Report, Scan, ScanRule, Project, Feedback
 import zipfile
 import rarfile
+from .workspace import DEFAULT_LIMITS
 
 User = get_user_model()
 
@@ -85,6 +87,12 @@ class ProjectSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'owner', 'created_at']
 
     def validate_zip_file(self, value):
+
+        max_size = getattr(settings, 'SCAN_MAX_UPLOAD_BYTES', DEFAULT_LIMITS['SCAN_MAX_UPLOAD_BYTES'])
+        if value.size > max_size:
+            raise serializers.ValidationError(
+                f'The uploaded file must be no larger than {max_size} bytes.'
+            )
 
         filename = value.name.lower()
 

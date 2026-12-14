@@ -179,11 +179,11 @@ All API routes are mounted under `/api/`. Routes marked **Implemented** exist in
 
 | Method | Route | Description | Access | Status |
 | --- | --- | --- | --- | --- |
-| GET | `/api/projects/` | List my projects | User | Planned |
-| POST | `/api/projects/` | Create a project with a ZIP upload | User | Planned |
-| GET | `/api/projects/:id/` | Project details and its scans | Owner | Planned |
-| PUT | `/api/projects/:id/` | Update name or description | Owner | Planned |
-| DELETE | `/api/projects/:id/` | Delete a project | Owner | Planned |
+| GET | `/api/projects/` | List my projects | User | Implemented |
+| POST | `/api/projects/` | Create a project with an archive upload | User | Implemented |
+| GET | `/api/projects/:id/` | Retrieve project details | Owner | Implemented |
+| PUT/PATCH | `/api/projects/:id/` | Update project fields or replace the archive | Owner | Implemented |
+| DELETE | `/api/projects/:id/` | Delete a project | Owner | Implemented |
 
 ### Scans
 
