@@ -63,6 +63,7 @@ source venv/Scripts/activate   # WSL: source venv-wsl/bin/activate
 pip install -r requirements.txt
 cp .env.example .env           # fill in SECRET_KEY
 python manage.py migrate
+python manage.py seed_scan_rules   # default scan rules; without them every scan fails
 python manage.py createsuperuser   # creates an admin (is_staff) account, needed for /admin and the scan rules page
 python manage.py runserver
 ```
