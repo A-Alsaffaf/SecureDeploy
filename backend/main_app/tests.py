@@ -10,7 +10,7 @@ from unittest.mock import patch
 User = get_user_model()
 
 from django.contrib.auth import get_user_model
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from .models import Finding, Project, Report, Scan
 from .tasks import run_scan
@@ -23,7 +23,9 @@ from unittest import skipUnless
 import requests
 from django.conf import settings
 from docker.errors import APIError, DockerException, ImageNotFound
-from .tool_runner import read_json_output, run_tool_container
+from .finding_store import save_findings
+from .stub_parsers import parse_semgrep_stub
+from .tool_runner import ToolError, read_json_output, run_tool, run_tool_container
 
 PW = 'S3cure-pass!'
 
@@ -1067,3 +1069,270 @@ class ToolRunnerDockerTests(SimpleTestCase):
                 self.skipTest('the pinned Semgrep image is not pulled on this machine')
             self.assertTrue(result.ok, result.error_message)
             self.assertIsInstance(read_json_output(result.output_path)['results'], list)
+
+
+FIXTURE = Path(__file__).resolve().parent / 'fixtures' / 'semgrep_sample.json'
+
+
+def semgrep_result(**over):
+    result = {
+        'check_id': 'rules.python.lang.eval-detected',
+        'path': '/src/target/app/main.py',
+        'start': {'line': 7, 'col': 1},
+        'end': {'line': 7, 'col': 9},
+        'extra': {'message': 'Avoid eval', 'severity': 'ERROR',
+                  'metadata': {'cwe': ['CWE-95: Eval Injection']}},
+    }
+    result.update(over)
+    return result
+
+
+class StubParserTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+
+    def parse(self, data):
+        path = self.base / 'semgrep.json'
+        path.write_text(json.dumps(data))
+        return parse_semgrep_stub(path)
+
+    def test_fixture_gives_six_findings(self):
+        findings, errors = parse_semgrep_stub(FIXTURE)
+        self.assertEqual(len(findings), 6)
+        self.assertEqual({f['tool'] for f in findings}, {'semgrep'})
+        first, raw = findings[0], json.loads(FIXTURE.read_text())['results'][0]
+        self.assertEqual(first['rule_id'], raw['check_id'])
+        self.assertEqual(first['title'], raw['check_id'].rsplit('.', 1)[-1])
+        self.assertEqual(first['line'], raw['start']['line'])
+        self.assertEqual(first['description'], raw['extra']['message'][:1000])
+        self.assertEqual(first['cve'], '')
+
+    def test_severity_mapping(self):
+        findings, _ = parse_semgrep_stub(FIXTURE)
+        self.assertEqual(sorted(f['severity'] for f in findings),
+                         ['high', 'high', 'info', 'info', 'medium', 'medium'])
+
+    def test_cwe_handling(self):
+        findings, _ = parse_semgrep_stub(FIXTURE)
+        self.assertEqual(findings[0]['cwe'], 'CWE-89')
+        self.assertTrue(any(len(f['cwes']) > 1 for f in findings))
+        for f in findings:
+            self.assertEqual(f['cwe'], f['cwes'][0] if f['cwes'] else '')
+        self.assertTrue(any(f['cwes'] == [] and f['cwe'] == '' for f in findings))
+        meta = {'cwe': 'CWE-79: XSS'}
+        findings, _ = self.parse({'results': [semgrep_result(extra={'message': 'm', 'severity': 'ERROR', 'metadata': meta})]})
+        self.assertEqual(findings[0]['cwes'], ['CWE-79'])
+
+    def test_paths_are_relative(self):
+        findings, _ = parse_semgrep_stub(FIXTURE)
+        for f in findings:
+            self.assertFalse(f['file'].startswith('/'))
+            self.assertNotIn('/src/target', f['file'])
+        findings, errors = self.parse({'results': [
+            semgrep_result(path='/etc/passwd'), semgrep_result(path='/src/target/../x.py'),
+            semgrep_result(path='/src/target/ok.py')]})
+        self.assertEqual([f['file'] for f in findings], ['ok.py'])
+        self.assertEqual([e['type'] for e in errors], ['MalformedResult'] * 2)
+
+    def test_long_values_are_clipped(self):
+        extra = {'message': 'm' * 20000, 'severity': 'ERROR', 'metadata': {}}
+        findings, _ = self.parse({'results': [semgrep_result(
+            check_id='a' * 1000, path='/src/target/' + 'p' * 5000, extra=extra)]})
+        f = findings[0]
+        self.assertEqual(len(f['rule_id']), 255)
+        self.assertEqual(len(f['title']), 255)
+        self.assertEqual(len(f['file']), 500)
+        self.assertEqual(len(f['description']), 1000)
+
+    def test_no_source_code_is_stored(self):
+        marker = 'SECRET_SOURCE_MARKER'
+        extra = {'message': 'ok', 'severity': 'ERROR', 'lines': marker, 'fingerprint': marker,
+                 'metavars': {'$X': {'abstract_content': marker}}, 'metadata': {}}
+        findings, _ = self.parse({'results': [semgrep_result(extra=extra)]})
+        self.assertNotIn(marker, json.dumps(findings))
+        data = json.loads(FIXTURE.read_text())
+        _, errors = parse_semgrep_stub(FIXTURE)
+        self.assertEqual(len(errors), len(data['errors']))
+        for error in errors:
+            self.assertEqual(set(error), {'type', 'path'})
+        for raw in data['errors']:
+            self.assertNotIn(raw['message'][:40], json.dumps(errors))
+
+    def test_malformed_results_become_errors(self):
+        valid = semgrep_result()
+        findings, errors = self.parse({'results': [1, {}, {'check_id': 'x'}, valid]})
+        self.assertEqual(len(findings), 1)
+        self.assertEqual([e['index'] for e in errors], [0, 1, 2])
+        self.assertEqual({e['type'] for e in errors}, {'MalformedResult'})
+
+    def test_empty_and_odd_shapes(self):
+        self.assertEqual(self.parse({'results': [], 'errors': []}), ([], []))
+        self.assertEqual(self.parse({}), ([], []))
+        self.assertEqual(self.parse({'results': 'no', 'errors': 5}), ([], []))
+        _, errors = self.parse({'errors': [{'type': ['PartialParsing', ['x']], 'path': '/src/target/a.js',
+                                            'message': 'code here'}, 7]})
+        self.assertEqual(errors, [{'type': 'PartialParsing', 'path': 'a.js'},
+                                  {'type': 'SemgrepError', 'path': ''}])
+
+    def test_too_many_errors_are_capped(self):
+        _, errors = self.parse({'errors': [{'type': 'X'}] * 500})
+        self.assertEqual(len(errors), 201)
+        self.assertEqual(errors[-1], {'type': 'TooManyErrors', 'count': 300})
+
+    def test_nul_is_removed(self):
+        findings, _ = self.parse({'results': [semgrep_result(check_id='a\x00b.c\x00d')]})
+        self.assertEqual(findings[0]['rule_id'], 'ab.cd')
+        self.assertEqual(findings[0]['title'], 'cd')
+
+    def test_unsafe_or_bad_file_raises(self):
+        bad = self.base / 'bad.json'
+        bad.write_text('not json')
+        with self.assertRaises(ToolError):
+            parse_semgrep_stub(bad)
+        with self.assertRaises(ToolError):
+            parse_semgrep_stub(self.base / 'missing.json')
+        link = self.base / 'link.json'
+        try:
+            os.symlink(FIXTURE, link)
+        except OSError:
+            return
+        with self.assertRaises(ToolError):
+            parse_semgrep_stub(link)
+
+
+class FakeRunnerTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.workspace = self.base / 'ws'
+        self.workdir = self.workspace / '5'
+        (self.workdir / 'code').mkdir(parents=True)
+        override = override_settings(
+            SCAN_WORKSPACE=str(self.workspace), SCAN_RUNNER='fake', DEBUG=True,
+            ALLOW_FAKE_RUNNER=False, SEMGREP_RULES_PATH=str(self.base / 'missing.yml'),
+            TOOL_RUN_USER='0:0')
+        override.enable()
+        self.addCleanup(override.disable)
+        self.rule = SimpleNamespace(tool='semgrep', timeout_seconds=60)
+
+    def run_fake(self, rule=None, workdir=None):
+        with patch('main_app.tool_runner.docker.from_env', side_effect=AssertionError('docker used')) as env:
+            result = run_tool(rule or self.rule, workdir or self.workdir)
+        env.assert_not_called()
+        return result
+
+    def test_fake_run_copies_the_fixture_without_docker(self):
+        result = self.run_fake()
+        self.assertTrue(result.ok)
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.output_path, self.workdir / 'out' / 'semgrep.json')
+        self.assertEqual(result.output_path.read_bytes(), FIXTURE.read_bytes())
+        findings, _ = parse_semgrep_stub(result.output_path)
+        self.assertEqual(len(findings), 6)
+
+    def test_bad_runner_name_is_refused(self):
+        for name in ('podman', ''):
+            with override_settings(SCAN_RUNNER=name):
+                result = self.run_fake()
+            self.assertFalse(result.ok)
+            self.assertEqual(result.error_code, 'SD-TOOL-CONFIG')
+        self.assertFalse((self.workdir / 'out').exists())
+
+    def test_workdir_outside_the_workspace_is_refused(self):
+        outside = self.base / 'other' / '5'
+        (outside / 'code').mkdir(parents=True)
+        result = self.run_fake(workdir=outside)
+        self.assertEqual(result.error_code, 'SD-TOOL-PATH')
+        self.assertFalse((outside / 'out').exists())
+
+    def test_out_dir_is_fresh(self):
+        (self.workdir / 'out').mkdir()
+        (self.workdir / 'out' / 'old.txt').write_text('old')
+        self.assertTrue(self.run_fake().ok)
+        self.assertFalse((self.workdir / 'out' / 'old.txt').exists())
+
+    def test_refused_when_debug_is_off(self):
+        with override_settings(DEBUG=False):
+            result = self.run_fake()
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error_code, 'SD-TOOL-CONFIG')
+        self.assertIn('disabled', result.error_message)
+        self.assertFalse((self.workdir / 'out').exists())
+
+    def test_allowed_when_debug_is_off_but_explicitly_allowed(self):
+        with override_settings(DEBUG=False, ALLOW_FAKE_RUNNER=True):
+            self.assertTrue(self.run_fake().ok)
+
+    def test_unsupported_tool(self):
+        result = self.run_fake(rule=SimpleNamespace(tool='bandit', timeout_seconds=60))
+        self.assertEqual(result.error_code, 'SD-TOOL-UNSUPPORTED')
+
+    def test_missing_fixture_has_its_own_message(self):
+        with patch('main_app.tool_runner.FAKE_FIXTURE', self.base / 'nope.json'):
+            result = self.run_fake()
+        self.assertEqual(result.error_code, 'SD-TOOL-CONFIG')
+        self.assertIn('The sample scan file is missing.', result.error_message)
+        self.assertNotIn(str(self.base), result.error_message)
+
+    def test_docker_runner_is_dispatched_once(self):
+        sentinel = object()
+        with override_settings(SCAN_RUNNER='docker'), \
+                patch('main_app.tool_runner.run_tool_container', return_value=sentinel) as run:
+            result = run_tool(self.rule, self.workdir)
+        self.assertIs(result, sentinel)
+        run.assert_called_once_with(self.rule, self.workdir)
+
+
+class SaveFindingsTests(TestCase):
+    def setUp(self):
+        owner = get_user_model().objects.create_user('owner', password=PW)
+        project = Project.objects.create(owner=owner, name='Mine', description='d', zip_file='p/a.zip')
+        self.scan = Scan.objects.create(project=project)
+        self.scan2 = Scan.objects.create(project=project)
+
+    def finding(self, n=1, severity='high', **over):
+        data = {'rule_id': f'rule.{n}', 'title': f'title {n}', 'severity': severity, 'cwe': 'CWE-89',
+                'cwes': ['CWE-89'], 'cve': '', 'file': f'a{n}.py', 'line': n, 'description': 'd',
+                'tool': 'ignored', 'scan': 'ignored', 'status': 'fixed'}
+        data.update(over)
+        return data
+
+    def test_rows_are_created(self):
+        result = save_findings(self.scan, 'semgrep', [self.finding(1), self.finding(2, 'low')])
+        self.assertEqual((result.saved, result.dropped), (2, 0))
+        row = Finding.objects.get(scan=self.scan, rule_id='rule.1')
+        self.assertEqual((row.tool, row.severity, row.file, row.line, row.cwes, row.status),
+                         ('semgrep', 'high', 'a1.py', 1, ['CWE-89'], 'open'))
+
+    def test_saving_twice_does_not_duplicate(self):
+        for _ in range(2):
+            save_findings(self.scan, 'semgrep', [self.finding(1), self.finding(2)])
+        self.assertEqual(Finding.objects.filter(scan=self.scan).count(), 2)
+
+    def test_other_tool_and_other_scan_are_untouched(self):
+        save_findings(self.scan, 'bandit', [self.finding(1)])
+        save_findings(self.scan2, 'semgrep', [self.finding(2)])
+        save_findings(self.scan, 'semgrep', [self.finding(3)])
+        save_findings(self.scan, 'semgrep', [])
+        self.assertEqual(Finding.objects.filter(scan=self.scan, tool='bandit').count(), 1)
+        self.assertEqual(Finding.objects.filter(scan=self.scan2, tool='semgrep').count(), 1)
+        self.assertEqual(Finding.objects.filter(scan=self.scan, tool='semgrep').count(), 0)
+
+    def test_cap_keeps_the_most_severe(self):
+        findings = [self.finding(1, 'info'), self.finding(2, 'high'), self.finding(3, 'critical'),
+                    self.finding(4, 'low'), self.finding(5, 'medium')]
+        with override_settings(MAX_FINDINGS_PER_TOOL=3), self.assertLogs('main_app.finding_store', 'WARNING'):
+            result = save_findings(self.scan, 'semgrep', findings)
+        self.assertEqual((result.saved, result.dropped), (3, 2))
+        self.assertEqual(set(Finding.objects.values_list('severity', flat=True)),
+                         {'critical', 'high', 'medium'})
+
+    def test_failed_insert_keeps_the_old_rows(self):
+        save_findings(self.scan, 'semgrep', [self.finding(1)])
+        with patch('main_app.finding_store.Finding.objects.bulk_create', side_effect=RuntimeError('boom')):
+            with self.assertRaises(RuntimeError):
+                save_findings(self.scan, 'semgrep', [self.finding(2)])
+        self.assertEqual(list(Finding.objects.values_list('rule_id', flat=True)), ['rule.1'])

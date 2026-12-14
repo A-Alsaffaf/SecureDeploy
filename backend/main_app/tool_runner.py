@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 SCAN_ID_RE = re.compile(r"^[0-9]{1,18}$")
 USER_RE = re.compile(r"^([0-9]+):([0-9]+)$")
 OUTPUT_NAME = "semgrep.json"
+# Sample Semgrep output for the fake runner. The folder is called "fixtures", but Django's loaddata does not use this file.
+FAKE_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "semgrep_sample.json"
 
 
 class ToolError(Exception):
@@ -51,9 +53,13 @@ def _fail(code, message, **fields):
                          error_message=f"Scan failed ({code}). {message}", **fields)
 
 
-def _check_config(rule):
+def _check_tool(rule):
     if getattr(rule, "tool", None) != "semgrep":
         raise ToolError("SD-TOOL-UNSUPPORTED", "This tool is not supported yet.")
+
+
+def _check_config(rule):
+    _check_tool(rule)
     match = USER_RE.match(settings.TOOL_RUN_USER)
     if not match or int(match.group(1)) == 0:
         raise ToolError("SD-TOOL-CONFIG",
@@ -79,13 +85,15 @@ def _check_workdir(workdir):
     return code_dir, out_dir
 
 
-def _prepare_out_dir(out_dir):
+def _prepare_out_dir(out_dir, share_with_tool_user=True):
     """Fresh out/ every run, so an old semgrep.json can never be mistaken for a new result."""
     shutil.rmtree(out_dir, ignore_errors=True)
     out_dir.mkdir(mode=0o770)
     if os.name != "posix":
         return
     out_dir.chmod(0o770)  # mkdir's mode is cut by the umask, so set it again
+    if not share_with_tool_user:
+        return
     uid, gid = (int(n) for n in settings.TOOL_RUN_USER.split(":"))
     if out_dir.stat().st_uid != uid:
         try:
@@ -261,3 +269,37 @@ def run_tool_container(rule, workdir):
     finally:
         if container is not None:
             _remove(container)
+
+
+def run_tool(rule, workdir):
+    """The one entry point for run_scan: real container or fake, chosen by SCAN_RUNNER."""
+    runner = settings.SCAN_RUNNER
+    if runner == "docker":
+        return run_tool_container(rule, workdir)
+    if runner != "fake":
+        return _fail("SD-TOOL-CONFIG", "SCAN_RUNNER must be 'fake' or 'docker'.")
+    if not settings.DEBUG and not settings.ALLOW_FAKE_RUNNER:
+        return _fail("SD-TOOL-CONFIG",
+                     "The fake scan runner is disabled on this server. Set SCAN_RUNNER=docker.")
+    return _run_fake(rule, workdir)
+
+
+def _run_fake(rule, workdir):
+    """Copy the sample output into out/ and check it like a real result. Never touches Docker."""
+    try:
+        _check_tool(rule)
+        _, out_dir = _check_workdir(workdir)
+        _prepare_out_dir(out_dir, share_with_tool_user=False)
+        output = out_dir / OUTPUT_NAME
+        try:
+            shutil.copyfile(FAKE_FIXTURE, output)
+        except FileNotFoundError:
+            raise ToolError("SD-TOOL-CONFIG", "The sample scan file is missing.")
+        read_json_output(output)
+    except ToolError as exc:
+        return _fail(exc.code, exc.message)
+    except OSError:
+        logger.exception("fake runner could not prepare the scan folders")
+        return _fail("SD-TOOL-CONFIG", "The scan folders could not be prepared.")
+    logger.warning("FAKE runner used: sample findings, no scanner was run")
+    return ToolRunResult(ok=True, exit_code=0, output_path=output)
