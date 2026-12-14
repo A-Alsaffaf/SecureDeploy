@@ -6,22 +6,27 @@ import ErrorList from '../components/ErrorList'
 import GoogleSignInButton from '../components/GoogleSignInButton'
 import { getAuthDestination } from '../services/authRedirect'
 
-export default function SigninPage({ setUser }) {
+function SigninPage({ setUser }) {
   const navigate = useNavigate()
-  const [form, setForm] = useState({ username: '', password: '' })
+  const [formData, setFormData] = useState({ username: '', password: '' })
   const [errors, setErrors] = useState(null)
   const [pending, setPending] = useState(false)
   const [googlePending, setGooglePending] = useState(false)
 
-  const handleSubmit = async (e) => {
-    e.preventDefault()
+  function handleChange(event) {
+    setErrors(null)
+    setFormData({ ...formData, [event.target.name]: event.target.value })
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault()
     if (pending || googlePending) return
     setPending(true)
     setErrors(null)
     try {
-      const user = await signIn(form)
-      setUser(user)
-      navigate(getAuthDestination(user), { replace: true })
+      const signedInUser = await signIn(formData)
+      setUser(signedInUser)
+      navigate(getAuthDestination(signedInUser), { replace: true })
     } catch (err) {
       setErrors(err.response?.data || 'Login failed')
     } finally {
@@ -35,10 +40,10 @@ export default function SigninPage({ setUser }) {
       <ErrorList errors={errors} />
       <form onSubmit={handleSubmit}>
         <label>Username
-          <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required autoComplete="username" />
+          <input name="username" value={formData.username} onChange={handleChange} required autoComplete="username" />
         </label>
         <label>Password
-          <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required autoComplete="current-password" />
+          <input type="password" name="password" value={formData.password} onChange={handleChange} required autoComplete="current-password" />
         </label>
         <button type="submit" disabled={pending || googlePending}>{pending ? 'Logging in...' : 'Log in'}</button>
       </form>
@@ -47,3 +52,5 @@ export default function SigninPage({ setUser }) {
     </section>
   )
 }
+
+export default SigninPage

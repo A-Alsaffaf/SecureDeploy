@@ -6,24 +6,27 @@ import ErrorList from '../components/ErrorList'
 import GoogleSignInButton from '../components/GoogleSignInButton'
 import { getAuthDestination } from '../services/authRedirect'
 
-export default function SignupPage({ setUser }) {
+function SignupPage({ setUser }) {
   const navigate = useNavigate()
-  const [form, setForm] = useState({ username: '', password: '', password_confirm: '' })
+  const [formData, setFormData] = useState({ username: '', password: '', password_confirm: '' })
   const [errors, setErrors] = useState(null)
   const [pending, setPending] = useState(false)
   const [googlePending, setGooglePending] = useState(false)
 
-  const update = (field) => (e) => setForm({ ...form, [field]: e.target.value })
+  function handleChange(event) {
+    setErrors(null)
+    setFormData({ ...formData, [event.target.name]: event.target.value })
+  }
 
-  const handleSubmit = async (e) => {
-    e.preventDefault()
+  async function handleSubmit(event) {
+    event.preventDefault()
     if (pending || googlePending) return
     setPending(true)
     setErrors(null)
     try {
-      const user = await signUp(form)
-      setUser(user)
-      navigate(getAuthDestination(user), { replace: true })
+      const signedInUser = await signUp(formData)
+      setUser(signedInUser)
+      navigate(getAuthDestination(signedInUser), { replace: true })
     } catch (err) {
       // e.g. {"password": ["This password is too common."]} — same validators as UserCreationForm
       setErrors(err.response?.data || 'Sign up failed')
@@ -38,13 +41,13 @@ export default function SignupPage({ setUser }) {
       <ErrorList errors={errors} />
       <form onSubmit={handleSubmit}>
         <label>Username
-          <input value={form.username} onChange={update('username')} required autoComplete="username" />
+          <input name="username" value={formData.username} onChange={handleChange} required autoComplete="username" />
         </label>
         <label>Password
-          <input type="password" value={form.password} onChange={update('password')} required autoComplete="new-password" />
+          <input type="password" name="password" value={formData.password} onChange={handleChange} required autoComplete="new-password" />
         </label>
         <label>Confirm password
-          <input type="password" value={form.password_confirm} onChange={update('password_confirm')} required autoComplete="new-password" />
+          <input type="password" name="password_confirm" value={formData.password_confirm} onChange={handleChange} required autoComplete="new-password" />
         </label>
         <button type="submit" disabled={pending || googlePending}>{pending ? 'Creating account...' : 'Sign up'}</button>
       </form>
@@ -53,3 +56,5 @@ export default function SignupPage({ setUser }) {
     </section>
   )
 }
+
+export default SignupPage
