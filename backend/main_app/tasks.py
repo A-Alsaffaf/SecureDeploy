@@ -9,6 +9,7 @@ from django.utils import timezone
 from .finding_store import SEVERITY_ORDER, save_findings
 from .models import Scan, ScanRule
 from .reports import get_or_create_scan_report
+from .scan_ai import summarize_scan
 from .stub_parsers import parse_semgrep_stub
 from .tool_runner import ToolError, run_tool
 from .workspace import UnsafeArchiveError, cleanup_workspace, extract_project_zip, workspace_path
@@ -20,6 +21,33 @@ FINAL_STATUSES = ("completed", "partial", "failed")
 PARSERS = {"semgrep": parse_semgrep_stub}
 GENERIC_ERROR = "The scan failed unexpectedly (internal error)."
 SEMGREP_NOTE = "Semgrep skips its default folders (for example node_modules and .git)."
+
+
+@shared_task(acks_late=True, soft_time_limit=90, time_limit=120)
+def generate_scan_summary(scan_id):
+    scan = Scan.objects.filter(pk=scan_id, status__in=("completed", "partial")).first()
+    if scan is None:
+        return
+
+    try:
+        summarize_scan(scan)
+    except Exception:
+        logger.exception("AI summary unavailable for scan %s", scan_id)
+
+    try:
+        with transaction.atomic():
+            scan = Scan.objects.select_for_update().filter(pk=scan_id).first()
+            if scan is not None:
+                get_or_create_scan_report(scan, refresh=bool(scan.ai_summary))
+    except Exception:
+        logger.exception("AI report generation failed for scan %s", scan_id)
+
+
+def queue_scan_summary(scan_id):
+    try:
+        generate_scan_summary.delay(scan_id)
+    except Exception:
+        logger.exception("Could not queue AI summary for scan %s", scan_id)
 
 
 class ScanFailed(Exception):
@@ -137,6 +165,7 @@ def run_scan(scan_id):
                 get_or_create_scan_report(scan)
         except Exception:
             logger.exception("run_scan: PDF generation failed for scan %s", scan_id)
+        transaction.on_commit(lambda: queue_scan_summary(scan_id))
         return
 
     Scan.objects.filter(pk=scan_id).exclude(status__in=FINAL_STATUSES).update(

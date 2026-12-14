@@ -143,6 +143,7 @@ class Scan(models.Model): # Scan Model
     finished_at = models.DateTimeField(null=True, blank=True)
     score = models.PositiveSmallIntegerField(null=True, blank=True)
     tool_runs = models.JSONField(default=dict)
+    ai_summary = models.TextField(blank=True)
     error = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
