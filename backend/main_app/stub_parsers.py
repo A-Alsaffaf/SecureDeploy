@@ -4,7 +4,9 @@ import re
 from .tool_runner import read_json_output
 
 TARGET_PREFIX = "/src/target/"
-SEVERITY_MAP = {"ERROR": "high", "WARNING": "medium"}   # anything else becomes "info"
+SEVERITY_MAP = {"CRITICAL": "critical", "ERROR": "high", "HIGH": "high",
+                "WARNING": "medium", "MEDIUM": "medium", "LOW": "low"}   # anything else becomes "info"
+MAX_LINE = 2147483647   # PositiveIntegerField limit
 CWE_RE = re.compile(r"CWE-(\d+)", re.IGNORECASE)
 # Semgrep puts matched code into rule messages (metavariables), so a message can contain a piece
 # of the user's code. We keep the message (useful in the report) but cap it.
@@ -52,7 +54,7 @@ def _one_finding(result):
         raise ValueError("the path is missing or outside the project")
     start = result.get("start")
     line = start.get("line") if isinstance(start, dict) else None
-    if not isinstance(line, int) or isinstance(line, bool) or line < 1:
+    if not isinstance(line, int) or isinstance(line, bool) or not 1 <= line <= MAX_LINE:
         line = None
     cwes = _cwes(extra.get("metadata"))
     return {
