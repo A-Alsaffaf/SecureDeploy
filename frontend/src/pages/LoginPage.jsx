@@ -1,7 +1,7 @@
 // Replaces registration/login.html (Django's built-in LoginView + {{ form.as_p }})
 import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { useAuth } from '../api/auth'
+import { useAuth } from '../services/auth'
 import ErrorList from '../components/ErrorList'
 
 export default function LoginPage() {

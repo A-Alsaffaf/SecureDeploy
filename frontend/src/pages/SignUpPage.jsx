@@ -1,7 +1,7 @@
 // Replaces registration/signup.html (UserCreationForm rendered with {{ form.as_p }})
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useAuth } from '../api/auth'
+import { useAuth } from '../services/auth'
 import ErrorList from '../components/ErrorList'
 
 export default function SignUpPage() {
