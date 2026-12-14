@@ -52,14 +52,17 @@ def generate_reply(*, model, instructions, message):
                 continue
             raise AIServiceError("Could not read a response from Gemini.") from error
 
-    for candidate in result.get("candidates", []):
-        if candidate.get("finishReason") not in ("STOP", "MAX_TOKENS"):
-            continue
-        parts = candidate.get("content", {}).get("parts", [])
-        answer = "".join(
-            part.get("text", "") for part in parts if not part.get("thought")
-        ).strip()
-        if answer:
-            return answer
+    try:
+        for candidate in result.get("candidates", []):
+            if candidate.get("finishReason") not in ("STOP", "MAX_TOKENS"):
+                continue
+            parts = candidate.get("content", {}).get("parts", [])
+            answer = "".join(
+                part.get("text", "") for part in parts if not part.get("thought")
+            ).strip()
+            if answer:
+                return answer
+    except (AttributeError, TypeError) as error:
+        raise AIServiceError("Could not read a response from Gemini.") from error
 
     raise AIServiceError("Gemini returned no answer.")

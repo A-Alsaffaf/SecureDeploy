@@ -4,6 +4,9 @@ The FAQ uses POST /api/ai/faq/ with {"question": "..."}.
 The private explainer uses POST /api/findings/<id>/explain/ with {} for a
 saved explanation, or {"question": "..."} for a fresh follow-up.
 Private requests require the existing Bearer access token.
+FAQ requests allow guests. Authenticated FAQ requests are limited to 10 per
+minute per user; guest requests are limited to 10 per minute per connecting IP.
+This implements the per-user backend limit from #58 while supporting visitors.
 
 ## Parser requirements
 
@@ -25,18 +28,21 @@ report through the existing delete/create report endpoints.
 
 ## Worker integration
 
-The existing run_scan task calls summarize_scan after findings should have been
-saved and before PDF generation. The tool runner placeholder still needs the
-scanner team's implementation. If they replace the task, call
-main_app.scan_ai.summarize_scan(scan) after saving final findings.
-Catch and log any Exception from summary generation and continue generating
-the findings report. The existing run_scan task does this with logger.exception.
+The run_scan task saves parsed findings and finalizes the scan, generates a
+findings PDF, then queues generate_scan_summary after database commit.
+The separate task has a 90-second soft limit and 120-second hard limit, keeping
+Gemini calls outside the scan's 600-second soft budget. It catches and logs
+summary exceptions and still attempts report generation. A successful saved
+summary refreshes the PDF using a new filename and removes the old file after
+commit. Queue failures leave the initial findings PDF available.
+If replacing the runner, preserve this post-commit handoff.
 The worker needs the same Gemini environment variables as Django.
 
 Summary generation uses one request per scan and saves Scan.ai_summary.
 It includes severity counts for all findings and details for at most 30,
 ordered by severity. Empty scans skip Gemini. PDFs include every saved finding.
-Existing PDFs retain their contents until explicitly regenerated.
+The summary task refreshes the PDF after generating a summary. Other changes
+to findings or explanations require explicit report regeneration.
 
 General finding explanations are generated on demand and saved. Follow-ups
 are independent questions about the selected finding and are not persisted.
@@ -53,8 +59,10 @@ Gemini replies. Real parser output still needs end-to-end accuracy verification.
 Before finding data reaches Gemini, redact_secrets masks likely credentials in
 all string finding fields and string list entries. Follow-up questions are also
 redacted. Scan summaries redact titles and full descriptions before truncation.
-Detected values retain their first four characters and mask the remainder with
-asterisks. Coverage includes AWS AKIA/ASIA access key IDs, PEM private key blocks,
+Detected values are fully masked with asterisks, including short values and
+quoted assignments containing spaces. Standalone AWS AKIA/ASIA key IDs retain
+their four-character type prefix. A key inside a credential assignment is fully
+masked. Coverage includes AWS AKIA/ASIA access key IDs, PEM private key blocks,
 JWTs beginning with eyJ, Bearer tokens, password/secret/token/api_key assignments,
 and strings of at least 32 characters with Shannon entropy of at least 3.5.
 The entropy heuristic can mask harmless identifiers and miss unusual secrets.
@@ -69,6 +77,5 @@ Cached summaries and explanations avoid further requests. Both prompts request
 English or Arabic to match the user's question; automatic summaries default to
 English.
 
-The FAQ facts are limited to implemented models and endpoints. This branch's
-tool runner is a placeholder, so the FAQ does not promise Semgrep, TruffleHog,
-or Trivy execution. Confirm scanner integration before adding those claims.
+The FAQ facts are limited to implemented models and endpoints. The merged runner
+currently supports Semgrep. TruffleHog and Trivy execution remain unconfirmed.

@@ -284,6 +284,24 @@ Each scan has at most one report (`reports.scan_id` is unique).
 - Review feedback and mark it new, reviewed, or resolved
 - Enable or disable scan rules and set their config, timeout, and minimum severity for each level
 
+## AI data and limits
+
+Finding explanations send a redacted copy of the finding ID, tool, rule ID,
+title, severity, description, file path, line number, CVE, CWE/CWE list, and
+OWASP category to Gemini, together with any redacted follow-up question.
+Scan summaries send status and complete severity counts plus IDs, titles,
+severities, and shortened redacted descriptions for up to 30 findings.
+Original finding evidence is preserved in the database and PDF, so parsers
+must sanitize sensitive stored evidence. Heuristic redaction can miss unusual
+secrets or mask harmless identifiers.
+
+The FAQ sends the user's question with approved product facts. Its limit is
+10 requests per minute per authenticated user, falling back to the connecting
+IP for guests. The private explainer allows 10 requests per minute per user.
+Scans create an initial findings PDF and queue a separate summary task with
+90-second soft and 120-second hard limits. The task refreshes the PDF when the
+summary is available. See [AI integration](backend/AI_INTEGRATION.md).
+
 ## Future Enhancements
 
 - Connect a Git repository (GitHub or GitLab) instead of uploading a ZIP

@@ -20,6 +20,7 @@ from .tasks import run_scan
 from .ai import AIServiceError, generate_reply
 from .scan_ai import finding_context, redact_secrets, summarize_scan
 from django.core.cache import cache
+from django.db import transaction
 from io import BytesIO
 from urllib.error import HTTPError, URLError
 from .workspace import UnsafeArchiveError, cleanup_workspace, extract_project_zip, workspace_path
@@ -48,16 +49,26 @@ class RedactionTests(SimpleTestCase):
         ]
         for secret in secrets:
             with self.subTest(secret=secret[:4]):
-                self.assertEqual(redact_secrets(secret), secret[:4] + "*" * (len(secret) - 4))
+                expected = secret[:4] + "*" * 16 if secret.startswith("AKIA") else "*" * len(secret)
+                self.assertEqual(redact_secrets(secret), expected)
 
     def test_bearer_and_assignments(self):
-        for prefix in ("Bearer ", "password=", "secret: ", "token=", "api_key=", '"api_key": "'):
+        for prefix in ("Bearer ", "password=", "secret: ", "token=", "api_key="):
             with self.subTest(prefix=prefix):
-                self.assertEqual(redact_secrets(prefix + "abcd12345678"), prefix + "abcd********")
+                self.assertEqual(redact_secrets(prefix + "abcd12345678"), prefix + "************")
 
     def test_normal_text(self):
         text = "Missing security header at src/main.py:42. Severity low."
         self.assertEqual(redact_secrets(text), text)
+
+    def test_short_and_quoted_credentials_are_fully_masked(self):
+        for value in ("a", "ab", "abcd", "abcd12345678"):
+            for label in ("password=", "secret=", "token=", "api_key=", "Bearer "):
+                self.assertEqual(redact_secrets(label + value), label + "*" * len(value))
+        self.assertEqual(redact_secrets('password="a b c"'), 'password="*****"')
+        self.assertEqual(redact_secrets("token='short secret'"), "token='************'")
+        self.assertEqual(redact_secrets('{"api_key": "ab"}'), '{"api_key": "**"}')
+        self.assertEqual(redact_secrets("token=AKIA1234567890ABCDEF"), "token=" + "*" * 20)
 
 
 class AIAssistantTests(APITestCase):
@@ -91,6 +102,49 @@ class AIAssistantTests(APITestCase):
     def test_faq_failure(self, model):
         self.assertEqual(self.client.post("/api/ai/faq/", {"question": "Help"}).status_code, 503)
 
+    @patch("main_app.faq.generate_reply", return_value="FAQ answer")
+    def test_faq_guest_rate_limit(self, model):
+        for number in range(10):
+            self.assertEqual(self.client.post("/api/ai/faq/", {"question": "Help"}).status_code, 200)
+        self.assertEqual(self.client.post("/api/ai/faq/", {"question": "Help"}).status_code, 429)
+        self.assertEqual(model.call_count, 10)
+        self.assertEqual(self.client.post("/api/ai/faq/", {"question": "Help"},
+                                         REMOTE_ADDR="192.0.2.2").status_code, 200)
+
+    @patch("main_app.faq.generate_reply", return_value="FAQ answer")
+    def test_faq_authenticated_limit_uses_user(self, model):
+        from rest_framework_simplejwt.tokens import AccessToken
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(self.owner)}")
+        for number in range(10):
+            self.assertEqual(self.client.post("/api/ai/faq/", {"question": "Help"}).status_code, 200)
+        self.assertEqual(self.client.post("/api/ai/faq/", {"question": "Help"},
+                                         REMOTE_ADDR="192.0.2.2").status_code, 429)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(self.other)}")
+        self.assertEqual(self.client.post("/api/ai/faq/", {"question": "Help"}).status_code, 200)
+
+    def test_explainer_rate_limit(self):
+        self.client.force_authenticate(self.owner)
+        for number in range(10):
+            self.assertEqual(self.client.post(self.url, {}).status_code, 200)
+        self.assertEqual(self.client.post(self.url, {}).status_code, 429)
+        self.model.assert_called_once()
+
+    def test_pdf_omits_empty_identifiers(self):
+        from .reports import build_report_pdf, Paragraph
+        with patch("main_app.reports.Paragraph", wraps=Paragraph) as paragraph:
+            build_report_pdf(self.scan)
+        text = " ".join(call.args[0] for call in paragraph.call_args_list)
+        self.assertNotIn("CVE:", text)
+        self.assertNotIn("CWE:", text)
+        self.finding.cve = "CVE-2026-1234"
+        self.finding.cwe = "CWE-79"
+        self.finding.save()
+        with patch("main_app.reports.Paragraph", wraps=Paragraph) as paragraph:
+            build_report_pdf(self.scan)
+        text = " ".join(call.args[0] for call in paragraph.call_args_list)
+        self.assertIn("CVE: CVE-2026-1234", text)
+        self.assertIn("CWE: CWE-79", text)
+
     def test_explainer_ownership(self):
         self.assertEqual(self.client.post(self.url, {}).status_code, 401)
         self.client.force_authenticate(self.other)
@@ -105,7 +159,7 @@ class AIAssistantTests(APITestCase):
         self.assertEqual(self.client.post(self.url, {}).data, first.data)
         self.model.assert_called_once()
         context = json.loads(self.model.call_args.kwargs["message"])
-        self.assertEqual(context["finding_data"]["description"], "password=abcd********")
+        self.assertEqual(context["finding_data"]["description"], "password=************")
         self.finding.refresh_from_db()
         self.assertEqual(self.finding.description, "password=abcd12345678")
         self.assertEqual(self.finding.ai_explanation, "Explanation")
@@ -140,7 +194,7 @@ class AIAssistantTests(APITestCase):
         summarize_scan(self.scan)
         context = json.loads(self.model.call_args.kwargs["message"])
         description = context["summarized_findings"][0]["description"]
-        self.assertEqual(description, "----" + "*" * 496)
+        self.assertEqual(description, "*" * 500)
 
     def test_oversized_finding(self):
         self.finding.description = "normal text " * 2000
@@ -174,14 +228,36 @@ class AIAssistantTests(APITestCase):
         self.model.assert_called_once()
 
     def test_summary_failure_still_creates_report(self):
-        self.enterContext(patch("main_app.tasks._scan_project"))
+        self.scan.status = "completed"
+        self.scan.save()
         self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
         self.enterContext(patch("main_app.tasks.summarize_scan", side_effect=RuntimeError("unexpected")))
         with self.assertLogs("main_app.tasks", level="ERROR"):
-            run_scan.run(self.scan.pk)
+            tasks.generate_scan_summary.run(self.scan.pk)
         report = Report.objects.get(scan=self.scan)
         with report.pdf_file.open("rb") as pdf:
             self.assertEqual(pdf.read(5), b"%PDF-")
+
+    def test_summary_task_refreshes_existing_pdf(self):
+        self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
+        self.scan.status = "completed"
+        self.scan.save()
+        with transaction.atomic():
+            tasks.get_or_create_scan_report(self.scan)
+        report = Report.objects.get(scan=self.scan)
+        original_name = report.pdf_file.name
+        tasks.generate_scan_summary.run(self.scan.pk)
+        self.scan.refresh_from_db()
+        report.refresh_from_db()
+        self.assertEqual(self.scan.ai_summary, "Explanation")
+        self.assertNotEqual(report.pdf_file.name, original_name)
+        self.assertEqual(Report.objects.filter(scan=self.scan).count(), 1)
+        self.assertTrue(report.pdf_file.storage.exists(report.pdf_file.name))
+
+    def test_summary_task_skips_unfinished_scan(self):
+        tasks.generate_scan_summary.run(self.scan.pk)
+        self.model.assert_not_called()
+        self.assertFalse(Report.objects.filter(scan=self.scan).exists())
 
 
 class GeminiClientTests(SimpleTestCase):
@@ -249,6 +325,20 @@ class GeminiClientTests(SimpleTestCase):
     def test_max_tokens_text(self):
         self.open.return_value = self.response("MAX_TOKENS")
         self.assertEqual(self.reply(), "Reply")
+
+    def test_malformed_responses_raise_controlled_error(self):
+        for payload in (
+            {"candidates": None}, {"candidates": [None]},
+            {"candidates": [{"finishReason": "STOP", "content": None}]},
+            {"candidates": [{"finishReason": "STOP", "content": {"parts": [None]}}]},
+            {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": 42}]}}]},
+        ):
+            from unittest.mock import MagicMock
+            response = MagicMock()
+            response.__enter__.return_value = BytesIO(json.dumps(payload).encode())
+            self.open.return_value = response
+            with self.subTest(payload=payload), self.assertRaises(AIServiceError):
+                self.reply()
 
 
 class AuthFlowTests(APITestCase):
@@ -418,6 +508,7 @@ class GoogleSignInTests(APITestCase):
 
 class RunScanTaskTests(APITransactionTestCase):
     def setUp(self):
+        self.summary_task = self.enterContext(patch("main_app.tasks.generate_scan_summary.delay"))
         self.enterContext(patch("main_app.tasks.summarize_scan", return_value=""))
         media_root = self.enterContext(TemporaryDirectory())
         workspace = self.enterContext(TemporaryDirectory())
@@ -445,6 +536,7 @@ class RunScanTaskTests(APITransactionTestCase):
         self.scan.refresh_from_db()
 
         self.assertEqual(self.scan.status, "completed")
+        self.summary_task.assert_called_once_with(self.scan.pk)
         self.assertIsNotNone(self.scan.started_at)
         self.assertIsNotNone(self.scan.finished_at)
         report = Report.objects.get(scan=self.scan)
@@ -462,6 +554,14 @@ class RunScanTaskTests(APITransactionTestCase):
 
         self.assertEqual(self.scan.started_at, started_at)
         self.assertEqual(Report.objects.get(scan=self.scan).pk, report.pk)
+
+    def test_summary_queue_failure_preserves_scan_and_pdf(self):
+        self.summary_task.side_effect = RuntimeError("broker unavailable")
+        with self.assertLogs("main_app.tasks", level="ERROR"):
+            run_scan.run(self.scan.pk)
+        self.scan.refresh_from_db()
+        self.assertEqual(self.scan.status, "completed")
+        self.assertTrue(Report.objects.filter(scan=self.scan).exists())
 
     def test_only_owner_can_download_automatically_generated_report(self):
         run_scan.run(self.scan.pk)
@@ -1613,6 +1713,7 @@ class ScanEnvMixin:
     """Temp media + workspace, fake runner on, one project with a small real ZIP."""
 
     def setup_env(self, zip_entries=None):
+        self.enterContext(patch("main_app.tasks.generate_scan_summary.delay"))
         self.enterContext(patch("main_app.tasks.summarize_scan", return_value=""))
         media = self.enterContext(TemporaryDirectory())
         workspace = self.enterContext(TemporaryDirectory())

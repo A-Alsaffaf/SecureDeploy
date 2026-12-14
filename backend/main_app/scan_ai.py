@@ -31,23 +31,31 @@ Reply in the user's language, English or Arabic. Use English when no question is
 def redact_secrets(text):
     """Mask likely credentials in prompt text without modifying stored evidence."""
     def mask(match):
-        value = match.group()
-        return value[:4] + "*" * (len(value) - 4)
+        return mask_value(match.group())
+
+    def mask_assignment(match):
+        for quote_group, value_group in ((2, 3), (4, 5)):
+            quote = match[quote_group]
+            if quote:
+                return match[1] + quote + mask_value(match[value_group]) + quote
+        return match[1] + mask_value(match[6])
 
     text = re.sub(
         r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----",
         mask, text, flags=re.DOTALL,
     )
-    text = re.sub(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b", mask, text)
     text = re.sub(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b", mask, text)
     text = re.sub(
         r"(?i)(\bBearer\s+)([^\s\x22\x27,;]+)",
-        lambda match: match[1] + mask_value(match[2]), text,
+        lambda match: match[1] + "*" * len(match[2]), text,
     )
     text = re.sub(
         r"""(?ix)(\b[\w.-]*(?:password|passwd|secret|token|api[_-]?key)[\w.-]*\b
-        [\x22\x27]?\s*[:=]\s*)([\x22\x27]?)([^\s\x22\x27,;}&]+)""",
-        lambda match: match[1] + match[2] + mask_value(match[3]), text,
+        [\x22\x27]?\s*[:=]\s*)(?:
+        (\x22)((?:\\.|[^\x22\\])*)\x22|
+        (\x27)((?:\\.|[^\x27\\])*)\x27|
+        ([^\s\x22\x27,;}&]+))""",
+        mask_assignment, text,
     )
 
     def mask_entropy(match):
@@ -58,11 +66,15 @@ def redact_secrets(text):
         )
         return mask_value(value) if entropy >= 3.5 else value
 
-    return re.sub(r"[A-Za-z0-9_+/=-]{32,}", mask_entropy, text)
+    text = re.sub(r"[A-Za-z0-9_+/=-]{32,}", mask_entropy, text)
+    return re.sub(
+        r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
+        lambda match: match.group()[:4] + "*" * 16, text,
+    )
 
 
 def mask_value(value):
-    return value[:4] + "*" * max(0, len(value) - 4)
+    return "*" * len(value)
 
 
 def finding_context(finding):
