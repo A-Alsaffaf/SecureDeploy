@@ -1,13 +1,74 @@
+import re
 from io import BytesIO
 from uuid import uuid4
 from xml.sax.saxutils import escape
 
 from django.core.files.base import ContentFile
 from django.db import transaction
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.platypus import Paragraph, SimpleDocTemplate
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer
 
 from .models import Report
+
+HEADING = re.compile(r"^\s{0,3}(#{1,4})\s+(.*)$")
+BULLET = re.compile(r"^(\s*)[*-]\s+(.*)$")
+NUMBERED = re.compile(r"^(\s*)(\d+)\.\s+(.*)$")
+RULE = re.compile(r"^\s*-{3,}\s*$")
+BOLD = re.compile(r"\*\*(.+?)\*\*")
+CODE = re.compile(r"`([^`]+)`")
+MAX_LEVEL = 4
+
+
+def inline(text):
+    """Escape first, then add our own tags, so model text can never inject markup."""
+    out = []
+    for i, part in enumerate(CODE.split(text)):
+        part = escape(part)
+        if i % 2:
+            out.append(f'<font face="Courier">{part}</font>')
+        else:
+            out.append(BOLD.sub(r"<b>\1</b>", part))
+    return "".join(out)
+
+
+def safe_paragraph(text, style, **kwargs):
+    try:
+        return Paragraph(inline(text), style, **kwargs)
+    except Exception:
+        return Paragraph(escape(text), style, **kwargs)
+
+
+def indented(style, indent):
+    level = min(MAX_LEVEL, 1 + len(indent.expandtabs(4)) // 2)
+    return ParagraphStyle(
+        f"{style.name}-{level}", parent=style,
+        leftIndent=14 * level, bulletIndent=14 * level - 12,
+    )
+
+
+def markdown_to_flowables(text, styles):
+    body = styles["BodyText"]
+    flowables = []
+    for line in (text or "").splitlines():
+        line = line.rstrip()
+        if not line.strip():
+            if flowables and not isinstance(flowables[-1], Spacer):
+                flowables.append(Spacer(1, 6))
+        elif RULE.match(line):
+            flowables.append(HRFlowable(width="100%", thickness=0.5))
+        elif match := HEADING.match(line):
+            style = styles["Heading2" if len(match.group(1)) <= 2 else "Heading3"]
+            flowables.append(safe_paragraph(match.group(2), style))
+        elif match := BULLET.match(line):
+            flowables.append(safe_paragraph(
+                match.group(2), indented(body, match.group(1)), bulletText="•"))
+        elif match := NUMBERED.match(line):
+            flowables.append(safe_paragraph(
+                match.group(3), indented(body, match.group(1)),
+                bulletText=f"{match.group(2)}."))
+        else:
+            flowables.append(safe_paragraph(line.strip(), body))
+    return flowables
 
 
 def build_report_pdf(scan):
@@ -28,7 +89,7 @@ def build_report_pdf(scan):
     findings = list(scan.findings.order_by("pk"))
     summary = scan.ai_summary or "AI summary unavailable."
     sections.insert(-1, Paragraph("AI-generated overview", styles["Heading2"]))
-    sections.insert(-1, Paragraph(escape(summary).replace("\n", "<br/>"), styles["BodyText"]))
+    sections[-1:-1] = markdown_to_flowables(summary, styles)
     if not findings:
         sections.append(Paragraph("No findings recorded.", styles["BodyText"]))
 
@@ -49,10 +110,7 @@ def build_report_pdf(scan):
         sections.append(Paragraph(escape(" | ".join(details)), styles["BodyText"]))
         if finding.ai_explanation:
             sections.append(Paragraph("AI explanation", styles["Heading3"]))
-            sections.append(Paragraph(
-                escape(finding.ai_explanation).replace("\n", "<br/>"),
-                styles["BodyText"],
-            ))
+            sections.extend(markdown_to_flowables(finding.ai_explanation, styles))
 
     SimpleDocTemplate(buffer).build(sections)
     return ContentFile(buffer.getvalue())
