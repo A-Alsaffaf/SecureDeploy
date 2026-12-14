@@ -4,7 +4,7 @@ Routes are defined in `src/App.jsx`, shared components live in `src/components`,
 
 `App.jsx` owns the current user and passes it to the navigation and route guards. Sign-in pages receive `setUser` so successful authentication updates the app. `services/api.js` provides the shared Axios client and token refresh; `services/authService.js` exports sign-in, registration, Google sign-in, session restoration, and logout functions.
 
-Landing, Login, Signup, and Dashboard have functionality. Other pages are placeholders for their owners to implement in separate issues. Styling is deferred.
+Landing, Login, Signup, Dashboard, Projects list, and Create/Edit project have functionality. Other pages are placeholders for their owners to implement in separate issues. Styling is deferred.
 
 ## Page routes
 
@@ -49,7 +49,7 @@ Build with `npm.cmd run build`.
 
 Set `VITE_GOOGLE_CLIENT_ID` in `frontend/.env` to the same public OAuth client ID configured as `GOOGLE_CLIENT_ID` in `backend/.env`. Authorize the frontend origin (for example `http://localhost:5173`) for that Web application client in Google Cloud. Restart Vite after changing its environment file.
 
-Login and Register use Google's standard Identity Services button. Its credential is sent to `POST /api/auth/google/`; the backend verifies it and returns the SecureDeploy user and JWTs. Both password and Google authentication send staff to `/admin` and regular users to `/dashboard`.
+Login and Register use Google's standard Identity Services button. Its credential is sent to `POST /api/auth/google/`; the backend verifies it and returns the SecureDeploy user and JWTs. Password and Google login restore a saved internal destination when the user can access it; otherwise staff go to `/admin` and regular users to `/dashboard`.
 
 If the client ID is missing or Google's script cannot load, password authentication remains available. Custom page styling is deferred.
 
@@ -62,3 +62,23 @@ The user Dashboard loads the welcome message, projects, and scans through `servi
 The Dashboard shows project and scan counts, queued/running scans, project links, and the five newest scans with their status, level, score, and creation date. Scores appear for completed or partial scans; unavailable scores are labeled accordingly. Loading, empty, and error/retry states are included.
 
 `components/dashboard/ThreatPulse.jsx` reserves the Threat pulse panel for its feature owner; it does not fetch threat data yet. Project and scan detail links use the existing routes, whose page implementations are tracked separately.
+
+## Projects
+
+`services/projectService.js` wraps project list, retrieve, create, update, and delete requests. Pages 5-6 use `/projects` for the list, `/projects/new` to create, and `/projects/:id/edit` to edit.
+
+Create requires a name, description, and ZIP upload. Edit loads the current project and sends a multipart PATCH; omitting the replacement archive keeps the existing file. Successful saves return to the list. Delete asks for confirmation and removes the project from the list after the API succeeds. The page 7 detail UI remains a separate issue.
+
+The backend exposes owner-only GET/PUT/PATCH/DELETE at `/api/projects/<id>/`. Other users, including staff, receive 404 for projects they do not own. `owner` remains read-only. JSON and multipart updates are accepted. The existing upload serializer is reused and now checks `SCAN_MAX_UPLOAD_BYTES` using the same default as the extraction worker (150 MiB); its existing ZIP/RAR acceptance is preserved, while these forms request ZIP files. Archive extraction safety checks remain in the worker.
+
+Field validation errors from the API are displayed on the form, including size and file type. API tests are in `backend/main_app/test_projects.py`.
+
+## Security practices applied
+
+Parallel 401 responses share one refresh request. Late failures from an older access token retry with the newer token. A rejected refresh clears the invalid session; network and server errors preserve tokens for retry. Session restoration only clears tokens for an authentication failure (401). Logging out during an in-flight refresh cannot restore the old tokens.
+
+Saved login destinations must stay on the application origin. Regular users cannot use a saved destination to enter staff pages; route guards and backend permissions still apply.
+
+JWTs are stored in localStorage and Google Identity Services runs a third-party script. An XSS vulnerability could expose those tokens. React escapes displayed user text; keep untrusted HTML out of the page. Staff route guards control navigation only: backend staff endpoints must independently enforce `is_staff`.
+
+Authentication state is owned by `App.jsx` and passed as `user`, `loading`, and `setUser` props. There is no `useAuth` hook or `AuthProvider`.

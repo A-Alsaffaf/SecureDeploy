@@ -1,4 +1,4 @@
-export default function FindingDetailPage() {
+function FindingDetailPage() {
   return (
     <section>
       <h1>Finding detail</h1>
@@ -6,3 +6,5 @@ export default function FindingDetailPage() {
     </section>
   )
 }
+
+export default FindingDetailPage

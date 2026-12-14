@@ -1,5 +1,5 @@
 import { Link, Navigate } from 'react-router-dom'
-import { getAuthDestination } from '../services/authRedirect'
+import { getAuthDestination } from '../services/authService'
 
 function Homepage({ user, loading }) {
   if (loading) return <p role="status">Loading...</p>

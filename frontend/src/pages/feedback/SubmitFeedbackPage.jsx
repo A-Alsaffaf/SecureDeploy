@@ -1,4 +1,4 @@
-export default function SubmitFeedbackPage() {
+function SubmitFeedbackPage() {
   return (
     <section>
       <h1>Submit feedback</h1>
@@ -6,3 +6,5 @@ export default function SubmitFeedbackPage() {
     </section>
   )
 }
+
+export default SubmitFeedbackPage

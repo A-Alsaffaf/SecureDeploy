@@ -1,4 +1,4 @@
-export default function ProjectAnalysisPage() {
+function ProjectAnalysisPage() {
   return (
     <section>
       <h1>Project analysis</h1>
@@ -6,3 +6,5 @@ export default function ProjectAnalysisPage() {
     </section>
   )
 }
+
+export default ProjectAnalysisPage

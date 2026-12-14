@@ -1,7 +1,7 @@
 import { Navigate } from 'react-router-dom'
 import ProtectedRoute from './ProtectedRoute'
 
-export default function StaffRoute({ children, user, loading }) {
+function StaffRoute({ children, user, loading }) {
 
   return (
     <ProtectedRoute user={user} loading={loading}>
@@ -9,3 +9,5 @@ export default function StaffRoute({ children, user, loading }) {
     </ProtectedRoute>
   )
 }
+
+export default StaffRoute

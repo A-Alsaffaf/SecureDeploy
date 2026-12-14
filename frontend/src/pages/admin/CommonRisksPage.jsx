@@ -1,4 +1,4 @@
-export default function CommonRisksPage() {
+function CommonRisksPage() {
   return (
     <section>
       <h1>Common risks</h1>
@@ -6,3 +6,5 @@ export default function CommonRisksPage() {
     </section>
   )
 }
+
+export default CommonRisksPage

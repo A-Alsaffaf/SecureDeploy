@@ -26,7 +26,7 @@ import CommonRisksPage from './pages/admin/CommonRisksPage'
 import ScanRulesPage from './pages/admin/ScanRulesPage'
 import FeedbackReviewPage from './pages/admin/FeedbackReviewPage'
 
-export default function App() {
+function App() {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
   const navigate = useNavigate()
@@ -81,3 +81,5 @@ export default function App() {
     </>
   )
 }
+
+export default App

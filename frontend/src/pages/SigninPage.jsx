@@ -1,13 +1,13 @@
 // Replaces registration/login.html (Django's built-in LoginView + {{ form.as_p }})
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { signIn } from '../services/authService'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { signIn, getAuthDestination } from '../services/authService'
 import ErrorList from '../components/ErrorList'
 import GoogleSignInButton from '../components/GoogleSignInButton'
-import { getAuthDestination } from '../services/authRedirect'
 
 function SigninPage({ setUser }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const [formData, setFormData] = useState({ username: '', password: '' })
   const [errors, setErrors] = useState(null)
   const [pending, setPending] = useState(false)
@@ -26,7 +26,7 @@ function SigninPage({ setUser }) {
     try {
       const signedInUser = await signIn(formData)
       setUser(signedInUser)
-      navigate(getAuthDestination(signedInUser), { replace: true })
+      navigate(getAuthDestination(signedInUser, location.state?.from), { replace: true })
     } catch (err) {
       setErrors(err.response?.data || 'Login failed')
     } finally {

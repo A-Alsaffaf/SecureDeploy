@@ -1,10 +1,9 @@
 // Replaces registration/signup.html (UserCreationForm rendered with {{ form.as_p }})
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { signUp } from '../services/authService'
+import { signUp, getAuthDestination } from '../services/authService'
 import ErrorList from '../components/ErrorList'
 import GoogleSignInButton from '../components/GoogleSignInButton'
-import { getAuthDestination } from '../services/authRedirect'
 
 function SignupPage({ setUser }) {
   const navigate = useNavigate()

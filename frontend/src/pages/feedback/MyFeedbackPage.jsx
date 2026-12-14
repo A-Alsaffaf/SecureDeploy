@@ -1,4 +1,4 @@
-export default function MyFeedbackPage() {
+function MyFeedbackPage() {
   return (
     <section>
       <h1>My feedback</h1>
@@ -6,3 +6,5 @@ export default function MyFeedbackPage() {
     </section>
   )
 }
+
+export default MyFeedbackPage

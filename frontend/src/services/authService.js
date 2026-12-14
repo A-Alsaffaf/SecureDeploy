@@ -6,7 +6,7 @@ async function getUser() {
     const response = await api.get('/auth/me/')
     return response.data
   } catch (error) {
-    tokens.clear()
+    if (error.response?.status === 401) tokens.clear()
     throw error
   }
 }
@@ -37,4 +37,16 @@ async function logout() {
   }
 }
 
-export { getUser, signIn, signUp, googleSignIn, logout }
+function getAuthDestination(user, from) {
+  if (typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') && !/[\\\s]/.test(from)) {
+    const destination = new URL(from, 'http://local')
+    const adminPage = /^\/admin(?:\/|$)/i.test(destination.pathname)
+    const guestPage = /^\/(?:login|signup)\/?$/i.test(destination.pathname)
+    if (destination.origin === 'http://local' && !guestPage && (!adminPage || user?.is_staff)) {
+      return destination.pathname + destination.search + destination.hash
+    }
+  }
+  return user?.is_staff ? '/admin' : '/dashboard'
+}
+
+export { getUser, signIn, signUp, googleSignIn, logout, getAuthDestination }

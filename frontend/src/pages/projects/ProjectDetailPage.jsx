@@ -1,4 +1,4 @@
-export default function ProjectDetailPage() {
+function ProjectDetailPage() {
   return (
     <section>
       <h1>Project detail</h1>
@@ -6,3 +6,5 @@ export default function ProjectDetailPage() {
     </section>
   )
 }
+
+export default ProjectDetailPage

@@ -2,7 +2,7 @@ let scriptPromise
 let initialized = false
 let credentialHandler = null
 
-export function loadGoogleIdentity() {
+function loadGoogleIdentity() {
   if (window.google?.accounts?.id) return Promise.resolve(window.google.accounts.id)
   if (scriptPromise) return scriptPromise
 
@@ -30,7 +30,7 @@ export function loadGoogleIdentity() {
   return scriptPromise
 }
 
-export function renderGoogleButton(identity, container, clientId, onCredential) {
+function renderGoogleButton(identity, container, clientId, onCredential) {
   if (!initialized) {
     identity.initialize({
       client_id: clientId,
@@ -46,3 +46,5 @@ export function renderGoogleButton(identity, container, clientId, onCredential) 
     container.replaceChildren()
   }
 }
+
+export { loadGoogleIdentity, renderGoogleButton }

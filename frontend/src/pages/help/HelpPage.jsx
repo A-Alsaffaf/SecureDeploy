@@ -1,4 +1,4 @@
-export default function HelpPage() {
+function HelpPage() {
   return (
     <section>
       <h1>Help chatbot</h1>
@@ -6,3 +6,5 @@ export default function HelpPage() {
     </section>
   )
 }
+
+export default HelpPage

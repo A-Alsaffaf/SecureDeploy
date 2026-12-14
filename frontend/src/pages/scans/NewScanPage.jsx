@@ -1,4 +1,4 @@
-export default function NewScanPage() {
+function NewScanPage() {
   return (
     <section>
       <h1>New scan</h1>
@@ -6,3 +6,5 @@ export default function NewScanPage() {
     </section>
   )
 }
+
+export default NewScanPage

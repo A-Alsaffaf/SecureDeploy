@@ -1,23 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { googleSignIn } from '../services/authService'
-import { getAuthDestination } from '../services/authRedirect'
-import { loadGoogleIdentity, renderGoogleButton } from '../services/googleIdentity'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { googleSignIn, getAuthDestination } from '../services/authService'
+import { loadGoogleIdentity, renderGoogleButton } from '../services/googleService'
 import ErrorList from './ErrorList'
 
-export default function GoogleSignInButton({ setUser, onPendingChange }) {
+function GoogleSignInButton({ setUser, onPendingChange }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const container = useRef(null)
   const submitting = useRef(false)
-  const handlers = useRef({ setUser, navigate, onPendingChange })
+  const handlers = useRef({ setUser, navigate, onPendingChange, from: location.state?.from })
   const [loading, setLoading] = useState(true)
   const [pending, setPending] = useState(false)
   const [errors, setErrors] = useState(null)
   const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID
 
   useEffect(() => {
-    handlers.current = { setUser, navigate, onPendingChange }
-  }, [setUser, navigate, onPendingChange])
+    handlers.current = { setUser, navigate, onPendingChange, from: location.state?.from }
+  }, [setUser, navigate, onPendingChange, location.state?.from])
 
   useEffect(() => {
     if (!clientId) return
@@ -37,7 +37,7 @@ export default function GoogleSignInButton({ setUser, onPendingChange }) {
       try {
         const user = await googleSignIn(response.credential)
         handlers.current.setUser(user)
-        if (active) handlers.current.navigate(getAuthDestination(user), { replace: true })
+        if (active) handlers.current.navigate(getAuthDestination(user, handlers.current.from), { replace: true })
       } catch (error) {
         if (active) setErrors(error.response?.data || 'Google sign-in failed. Please try again.')
       } finally {
@@ -77,3 +77,5 @@ export default function GoogleSignInButton({ setUser, onPendingChange }) {
     </div>
   )
 }
+
+export default GoogleSignInButton

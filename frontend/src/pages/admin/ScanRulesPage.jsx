@@ -1,4 +1,4 @@
-export default function ScanRulesPage() {
+function ScanRulesPage() {
   return (
     <section>
       <h1>Scan rules</h1>
@@ -6,3 +6,5 @@ export default function ScanRulesPage() {
     </section>
   )
 }
+
+export default ScanRulesPage

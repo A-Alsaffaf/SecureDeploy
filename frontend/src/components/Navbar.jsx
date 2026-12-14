@@ -1,7 +1,7 @@
 // Replaces the <nav> in base.html
 import { Link } from 'react-router-dom'
 
-export default function Navbar({ user, loading, handleLogout }) {
+function Navbar({ user, loading, handleLogout }) {
   return (
     <nav aria-label="Main navigation">
       <Link to="/">Homepage</Link>
@@ -32,3 +32,5 @@ export default function Navbar({ user, loading, handleLogout }) {
     </nav>
   )
 }
+
+export default Navbar

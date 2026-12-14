@@ -1,4 +1,4 @@
-export default function FeedbackReviewPage() {
+function FeedbackReviewPage() {
   return (
     <section>
       <h1>Feedback review</h1>
@@ -6,3 +6,5 @@ export default function FeedbackReviewPage() {
     </section>
   )
 }
+
+export default FeedbackReviewPage
