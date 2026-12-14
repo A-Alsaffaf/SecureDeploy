@@ -34,7 +34,7 @@ from django.conf import settings
 from docker.errors import APIError, DockerException, ImageNotFound
 from .finding_store import save_findings
 from .stub_parsers import parse_semgrep_stub
-from .tool_runner import ToolError, ToolRunResult, read_json_output, read_jsonl_output, run_tool, run_tool_container
+from .tool_runner import ToolError, ToolRunResult, read_json_output, read_jsonl_output, read_text_output, run_tool, run_tool_container
 
 PW = 'S3cure-pass!'
 
@@ -1505,6 +1505,132 @@ class ReadJsonlOutputTests(SimpleTestCase):
         with self.assertRaises(ToolError) as caught:
             read_json_output(self.write('[1]'))
         self.assertEqual(caught.exception.code, 'SD-TOOL-OUTPUT-JSON')
+
+
+class ReadTextOutputTests(SimpleTestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+
+    def write(self, content):
+        path = self.base / 'out.txt'
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+        return path
+
+    def test_normal_file_returns_lines_and_skips_blanks(self):
+        lines, errors = read_text_output(self.write('/a: Eicar FOUND\r\n\n  \r\n/b: Other FOUND\n\nSummary\n'))
+        self.assertEqual(lines, ['/a: Eicar FOUND', '/b: Other FOUND', 'Summary'])
+        self.assertEqual(errors, [])
+
+    def test_empty_file(self):
+        self.assertEqual(read_text_output(self.write(b'')), ([], []))
+
+    def test_bad_utf8_is_replaced(self):
+        lines, errors = read_text_output(self.write(b'/a\xff: Sig FOUND\n'))
+        self.assertEqual(lines, ['/a�: Sig FOUND'])
+        self.assertEqual(errors, [])
+
+    def test_nul_bytes_are_removed(self):
+        lines, _ = read_text_output(self.write(b'/a\x00b: Si\x00g FOUND\n\x00\n'))
+        self.assertEqual(lines, ['/ab: Sig FOUND'])
+
+    def test_bare_cr_stays_in_the_line(self):
+        lines, _ = read_text_output(self.write(b'a\rb\n'))
+        self.assertEqual(lines, ['a\rb'])
+
+    @override_settings(MAX_TOOL_OUTPUT_LINE_BYTES=10)
+    def test_long_line_is_dropped_and_reported_by_number(self):
+        lines, errors = read_text_output(self.write('ok1\n' + 'x' * 11 + '\nok2\n'))
+        self.assertEqual(lines, ['ok1', 'ok2'])
+        self.assertEqual(errors, [{'type': 'LineTooLong', 'line': 2}])
+
+    @override_settings(MAX_TOOL_OUTPUT_LINE_BYTES=10)
+    def test_line_of_exactly_the_cap_is_kept(self):
+        lines, errors = read_text_output(self.write('x' * 10 + '\r\n'))
+        self.assertEqual(lines, ['x' * 10])
+        self.assertEqual(errors, [])
+
+    @override_settings(MAX_TOOL_OUTPUT_LINE_BYTES=10)
+    def test_line_length_is_measured_in_bytes(self):
+        lines, errors = read_text_output(self.write('é' * 6 + '\n'))   # 6 characters, 12 bytes
+        self.assertEqual(lines, [])
+        self.assertEqual(errors, [{'type': 'LineTooLong', 'line': 1}])
+
+    @override_settings(MAX_TOOL_OUTPUT_LINE_BYTES=10)
+    def test_nul_padding_does_not_hide_or_inflate_a_line(self):
+        lines, errors = read_text_output(self.write(b'a\x00' * 8 + b'\n'))   # 16 bytes, 8 after NUL removal
+        self.assertEqual(lines, ['a' * 8])
+        self.assertEqual(errors, [])
+
+    @override_settings(MAX_TOOL_OUTPUT_LINES=3)
+    def test_line_cap_keeps_the_first_lines_and_reports_the_rest(self):
+        lines, errors = read_text_output(self.write('a\nb\nc\nd\ne\n'))
+        self.assertEqual(lines, ['a', 'b', 'c'])
+        self.assertEqual(errors, [{'type': 'TooManyLines', 'line': 3}])
+
+    @override_settings(MAX_TOOL_OUTPUT_LINES=3)
+    def test_line_cap_is_applied_before_splitting(self):
+        class SpyBytes(bytes):
+            calls = []
+
+            def replace(self, old, new, count=-1):
+                return SpyBytes(super().replace(old, new, count))
+
+            def split(self, sep=None, maxsplit=-1):
+                self.calls.append((sep, maxsplit))
+                return super().split(sep, maxsplit)
+
+        with patch('main_app.tool_runner._read_output_bytes', return_value=SpyBytes(b'a\n' * 10)):
+            read_text_output(self.base / 'unused')
+        self.assertEqual(SpyBytes.calls, [(b'\n', 3)])
+
+    @override_settings(MAX_TOOL_OUTPUT_LINES=3)
+    def test_exactly_the_cap_is_not_too_many(self):
+        for text in ('a\nb\nc\n', 'a\nb\nc'):
+            lines, errors = read_text_output(self.write(text))
+            self.assertEqual(lines, ['a', 'b', 'c'])
+            self.assertEqual(errors, [])
+
+    def test_symlink_is_rejected_and_never_read(self):
+        secret = self.write('secret\n')
+        link = self.base / 'link.txt'
+        try:
+            os.symlink(secret, link)
+        except OSError:
+            self.skipTest('this system cannot create symlinks')
+        with self.assertRaises(ToolError) as caught:
+            read_text_output(link)
+        self.assertEqual(caught.exception.code, 'SD-TOOL-OUTPUT-UNSAFE')
+
+    @override_settings(MAX_TOOL_OUTPUT_BYTES=10)
+    def test_oversized_file_is_rejected(self):
+        with self.assertRaises(ToolError) as caught:
+            read_text_output(self.write('a' * 11))
+        self.assertEqual(caught.exception.code, 'SD-TOOL-OUTPUT-SIZE')
+
+    def test_missing_file_and_directory_are_rejected(self):
+        with self.assertRaises(ToolError) as caught:
+            read_text_output(self.base / 'nope.txt')
+        self.assertEqual(caught.exception.code, 'SD-TOOL-OUTPUT-MISSING')
+        with self.assertRaises(ToolError) as caught:
+            read_text_output(self.base)
+        self.assertEqual(caught.exception.code, 'SD-TOOL-OUTPUT-UNSAFE')
+
+    @override_settings(MAX_TOOL_OUTPUT_LINE_BYTES=20, MAX_TOOL_OUTPUT_LINES=2)
+    def test_no_line_text_or_path_in_errors_or_logs(self):
+        secret = 'SECRET-TOKEN-123'
+        path = self.write(f'{secret}{secret}\nok\n{secret}\n')
+        with self.assertNoLogs():
+            lines, errors = read_text_output(path)
+        self.assertEqual({e['type'] for e in errors}, {'LineTooLong', 'TooManyLines'})
+        self.assertNotIn(secret, str(errors))
+        self.assertNotIn(str(self.base), str(errors))
+        self.assertEqual(set(errors[0]), {'type', 'line'})
+
+    def test_json_readers_are_unchanged(self):
+        self.assertEqual(read_json_output(self.write('{"a": 1}')), {'a': 1})
+        self.assertEqual(read_jsonl_output(self.write('{"a": 1}\n{"b": 2}\n')), ([{'a': 1}, {'b': 2}], []))
 
 
 @skipUnless(shutil.which('docker') and settings.SCAN_RUNNER == 'docker'

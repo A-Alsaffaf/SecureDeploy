@@ -199,6 +199,32 @@ def read_jsonl_output(path):
     return objects, errors
 
 
+def read_text_output(path):
+    """Read a plain-text output file (for example ClamAV) as untrusted data.
+
+    Returns (lines, errors). Blank lines are skipped. Errors hold a type and a line number, never content:
+    TooManyLines (the read stopped at MAX_TOOL_OUTPUT_LINES) and LineTooLong (that line was dropped).
+    The caller must treat any error as an incomplete result, never as "clean".
+    """
+    data = _read_output_bytes(path).replace(b"\x00", b"")
+    cap = settings.MAX_TOOL_OUTPUT_LINES
+    max_bytes = settings.MAX_TOOL_OUTPUT_LINE_BYTES
+    pieces = data.split(b"\n", cap)   # the cap is applied before splitting, so memory stays bounded
+    too_many = len(pieces) > cap and pieces[cap].strip() != b""
+    lines, errors = [], []
+    for number, raw in enumerate(pieces[:cap], start=1):
+        raw = raw.removesuffix(b"\r")
+        if len(raw) > max_bytes:   # bytes, checked before decoding
+            errors.append({"type": "LineTooLong", "line": number})
+            continue
+        if not raw.strip():
+            continue
+        lines.append(raw.decode("utf-8", "replace"))
+    if too_many:
+        errors.append({"type": "TooManyLines", "line": cap})
+    return lines, errors
+
+
 def _effective_timeout(rule):
     wanted = getattr(rule, "timeout_seconds", None) or settings.TOOL_TIMEOUT_SECONDS
     # Celery stops the whole task at its soft limit, so stay below it and leave time to clean up
