@@ -1,0 +1,325 @@
+{
+  "version": "1.187.0",
+  "results": [
+    {
+      "check_id": "javascript.sequelize.security.audit.sequelize-injection-express.express-sequelize-injection",
+      "path": "/src/target/data/static/codefixes/dbSchemaChallenge_1.ts",
+      "start": {
+        "line": 5,
+        "col": 28,
+        "offset": 288
+      },
+      "end": {
+        "line": 5,
+        "col": 162,
+        "offset": 422
+      },
+      "extra": {
+        "message": "Detected a sequelize statement that is tainted by user-input. This could lead to SQL injection if the variable is user-controlled and is not properly sanitized. In order to prevent SQL injection, it i",
+        "metadata": {
+          "interfile": true,
+          "category": "security",
+          "technology": [
+            "express"
+          ],
+          "cwe": [
+            "CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"
+          ],
+          "owasp": [
+            "A01:2017 - Injection",
+            "A03:2021 - Injection",
+            "A05:2025 - Injection"
+          ],
+          "cwe2022-top25": true,
+          "cwe2021-top25": true,
+          "subcategory": [
+            "vuln"
+          ],
+          "likelihood": "HIGH",
+          "impact": "HIGH",
+          "confidence": "HIGH",
+          "vulnerability_class": [
+            "SQL Injection"
+          ]
+        },
+        "severity": "ERROR",
+        "fingerprint": "requires login",
+        "lines": "requires login",
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "OSS"
+      }
+    },
+    {
+      "check_id": "javascript.audit.detect-replaceall-sanitization.detect-replaceall-sanitization",
+      "path": "/src/target/data/static/codefixes/restfulXssChallenge_2.ts",
+      "start": {
+        "line": 48,
+        "col": 34,
+        "offset": 1804
+      },
+      "end": {
+        "line": 48,
+        "col": 82,
+        "offset": 1852
+      },
+      "extra": {
+        "message": "Detected a call to `replaceAll()` in an attempt to HTML escape the string `tableData[i].description`. Manually sanitizing input through a manually built list can be circumvented in many situations, an",
+        "metadata": {
+          "category": "security",
+          "technology": [
+            "javascript",
+            "typescript"
+          ],
+          "owasp": [
+            "A07:2017 - Cross-Site Scripting (XSS)",
+            "A03:2021 - Injection",
+            "A05:2025 - Injection"
+          ],
+          "cwe": [
+            "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"
+          ],
+          "cwe2022-top25": true,
+          "cwe2021-top25": true,
+          "subcategory": [
+            "audit"
+          ],
+          "likelihood": "LOW",
+          "impact": "LOW",
+          "confidence": "LOW",
+          "vulnerability_class": [
+            "Cross-Site-Scripting (XSS)"
+          ]
+        },
+        "severity": "INFO",
+        "fingerprint": "requires login",
+        "lines": "requires login",
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "OSS"
+      }
+    },
+    {
+      "check_id": "yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag",
+      "path": "/src/target/.github/workflows/ci.yml",
+      "start": {
+        "line": 198,
+        "col": 9,
+        "offset": 9739
+      },
+      "end": {
+        "line": 198,
+        "col": 44,
+        "offset": 9774
+      },
+      "extra": {
+        "message": "GitHub Actions step uses a mutable tag or branch reference. Tags and branch names can be silently repointed by the action owner, enabling supply-chain attacks \u2014 as seen in the trivy-action and kics-gi",
+        "metadata": {
+          "category": "security",
+          "cwe": [
+            "CWE-1357: Reliance on Insufficiently Trustworthy Component",
+            "CWE-353: Missing Support for Integrity Check"
+          ],
+          "owasp": [
+            "A08:2021 - Software and Data Integrity Failures",
+            "A08:2025 - Software and Data Integrity Failures"
+          ],
+          "technology": [
+            "github-actions"
+          ],
+          "subcategory": [
+            "vuln"
+          ],
+          "likelihood": "MEDIUM",
+          "impact": "HIGH",
+          "confidence": "HIGH",
+          "vulnerability_class": [
+            "Cryptographic Issues",
+            "Other"
+          ]
+        },
+        "severity": "WARNING",
+        "fingerprint": "requires login",
+        "lines": "requires login",
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "OSS"
+      }
+    },
+    {
+      "check_id": "terraform.aws.security.aws-subnet-has-public-ip-address.aws-subnet-has-public-ip-address",
+      "path": "/src/target/data/static/codefixes/iacLeakedKeyChallenge_1.tf",
+      "start": {
+        "line": 17,
+        "col": 1,
+        "offset": 343
+      },
+      "end": {
+        "line": 29,
+        "col": 2,
+        "offset": 823
+      },
+      "extra": {
+        "message": "Resources in the AWS subnet are assigned a public IP address. Resources should not be exposed on the public internet, but should have access limited to consumers required for the function of your appl",
+        "metadata": {
+          "category": "security",
+          "technology": [
+            "terraform",
+            "aws"
+          ],
+          "owasp": [
+            "A01:2021 - Broken Access Control",
+            "A01:2025 - Broken Access Control"
+          ],
+          "cwe": [
+            "CWE-1220: Insufficient Granularity of Access Control"
+          ],
+          "subcategory": [
+            "audit"
+          ],
+          "likelihood": "LOW",
+          "impact": "MEDIUM",
+          "confidence": "MEDIUM",
+          "vulnerability_class": [
+            "Other"
+          ]
+        },
+        "severity": "WARNING",
+        "fingerprint": "requires login",
+        "lines": "requires login",
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "OSS"
+      }
+    },
+    {
+      "check_id": "generic.secrets.security.detected-jwt-token.detected-jwt-token",
+      "path": "/src/target/frontend/src/app/app.guard.spec.ts",
+      "start": {
+        "line": 46,
+        "col": 40,
+        "offset": 1632
+      },
+      "end": {
+        "line": 46,
+        "col": 152,
+        "offset": 1744
+      },
+      "extra": {
+        "message": "JWT token detected",
+        "metadata": {
+          "source-rule-url": "https://github.com/Yelp/detect-secrets/blob/master/detect_secrets/plugins/jwt.py",
+          "category": "security",
+          "technology": [
+            "secrets",
+            "jwt"
+          ],
+          "confidence": "LOW",
+          "cwe": [
+            "CWE-321: Use of Hard-coded Cryptographic Key"
+          ],
+          "owasp": [
+            "A02:2021 - Cryptographic Failures",
+            "A04:2025 - Cryptographic Failures"
+          ],
+          "subcategory": [
+            "audit"
+          ],
+          "likelihood": "LOW",
+          "impact": "MEDIUM",
+          "vulnerability_class": [
+            "Cryptographic Issues"
+          ]
+        },
+        "severity": "ERROR",
+        "fingerprint": "requires login",
+        "lines": "requires login",
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "OSS"
+      }
+    },
+    {
+      "check_id": "javascript.test.rule.no-vulnerability-class",
+      "path": "/src/target/data/static/codefixes/dbSchemaChallenge_1.ts",
+      "start": {
+        "line": 5,
+        "col": 28,
+        "offset": 288
+      },
+      "end": {
+        "line": 5,
+        "col": 162,
+        "offset": 422
+      },
+      "extra": {
+        "message": "Detected a sequelize statement that is tainted by user-input. This could lead to SQL injection if the variable is user-controlled and is not properly sanitized. In order to prevent SQL injection, it i",
+        "metadata": {
+          "interfile": true,
+          "category": "security",
+          "technology": [
+            "express"
+          ],
+          "owasp": [
+            "A01:2017 - Injection",
+            "A03:2021 - Injection",
+            "A05:2025 - Injection"
+          ],
+          "cwe2022-top25": true,
+          "cwe2021-top25": true,
+          "subcategory": [
+            "vuln"
+          ],
+          "likelihood": "HIGH",
+          "impact": "HIGH",
+          "confidence": "HIGH"
+        },
+        "severity": "SOMETHING-NEW",
+        "fingerprint": "requires login",
+        "lines": "requires login",
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "OSS"
+      }
+    }
+  ],
+  "errors": [
+    {
+      "code": 3,
+      "level": "warn",
+      "type": "Syntax error",
+      "message": "Syntax error at line /src/target/data/static/codefixes/registerAdminChallenge_2.ts:1:\n `/* Generated API endpoints */\r\n  finale.initialize({ app, sequ",
+      "path": "/src/target/data/static/codefixes/registerAdminChallenge_2.ts"
+    },
+    {
+      "code": 2,
+      "level": "warn",
+      "type": "Timeout",
+      "rule_id": "javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring",
+      "message": "Timeout when running javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring on /src/target/frontend/src/assets/private/three.js:\n ",
+      "path": "/src/target/frontend/src/assets/private/three.js"
+    },
+    {
+      "code": 3,
+      "level": "warn",
+      "type": [
+        "PartialParsing",
+        []
+      ],
+      "message": "Partially parsed",
+      "path": "/src/target/.github/workflows/ci.yml",
+      "spans": [
+        {
+          "file": "/src/target/.github/workflows/ci.yml",
+          "start": {
+            "line": 36,
+            "col": 40,
+            "offset": 1025
+          },
+          "end": {
+            "line": 36,
+            "col": 62,
+            "offset": 1047
+          }
+        }
+      ]
+    }
+  ],
+  "paths": {
+    "scanned": []
+  }
+}

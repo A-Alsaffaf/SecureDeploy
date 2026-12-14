@@ -1,15 +1,34 @@
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase, APITransactionTestCase
+import io
+import json
+import zipfile
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 User = get_user_model()
 
 from django.contrib.auth import get_user_model
-from django.test import override_settings
+from celery.exceptions import SoftTimeLimitExceeded
+from django.core.management import call_command
+from django.test import SimpleTestCase, TestCase, override_settings
 
-from .models import Finding, Project, Report, Scan
+from . import tasks, tool_runner
+from .models import Finding, Project, Report, Scan, ScanRule
 from .tasks import run_scan
+from .workspace import UnsafeArchiveError, cleanup_workspace, extract_project_zip, workspace_path
+import os
+import shutil
+from types import SimpleNamespace
+from unittest import skipUnless
+
+import requests
+from django.conf import settings
+from docker.errors import APIError, DockerException, ImageNotFound
+from .finding_store import save_findings
+from .stub_parsers import parse_semgrep_stub
+from .tool_runner import ToolError, ToolRunResult, read_json_output, run_tool, run_tool_container
 
 PW = 'S3cure-pass!'
 
@@ -182,7 +201,13 @@ class GoogleSignInTests(APITestCase):
 class RunScanTaskTests(APITransactionTestCase):
     def setUp(self):
         media_root = self.enterContext(TemporaryDirectory())
-        self.enterContext(override_settings(MEDIA_ROOT=media_root))
+        workspace = self.enterContext(TemporaryDirectory())
+        self.enterContext(override_settings(MEDIA_ROOT=media_root, SCAN_WORKSPACE=workspace,
+                                            SCAN_RUNNER="fake", DEBUG=True))
+        os.makedirs(Path(media_root) / "projects")
+        make_zip(Path(media_root) / "projects" / "demo.zip", {"app/main.py": b"print(1)\n"})
+        ScanRule.objects.create(tool="semgrep", level="basic", enabled=True,
+                                min_severity="medium", timeout_seconds=300)
 
         self.owner = User.objects.create_user("report-owner", password=PW)
         self.other_user = User.objects.create_user("other-user", password=PW)
@@ -426,3 +451,1153 @@ class FindingRouteTests(APITestCase):
         self.assertEqual(self.client.patch(url, {'status': 'fixed'}, format='json').status_code, 405)
         self.assertEqual(self.client.delete(url).status_code, 405)
         self.assertEqual(self.client.post(f'/api/scans/{self.scan.id}/findings/', {}, format='json').status_code, 405)
+
+
+def make_zip(path, entries):
+    """Write a ZIP to `path`. entries: {name: bytes} or {name: ZipInfo-with-bytes tuple}."""
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for name, data in entries.items():
+            if isinstance(data, tuple):
+                zf.writestr(data[0], data[1])
+            else:
+                zf.writestr(name, data)
+
+
+BIG_ZIP_ENTRIES = 70_000
+
+
+class ExtractProjectZipTests(SimpleTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        buffer = io.BytesIO()  # built once: more than 65,535 entries makes Python write zip64 records
+        make_zip(buffer, {f'f{i}.py': b'x' for i in range(BIG_ZIP_ENTRIES)})
+        cls.big_zip = buffer.getvalue()
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.zip = self.base / 'upload.zip'
+        settings_override = override_settings(SCAN_WORKSPACE=str(self.base / 'ws'))
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
+
+    def assertRejected(self, code, scan_id=1):
+        with self.assertRaises(UnsafeArchiveError) as ctx:
+            extract_project_zip(self.zip, scan_id)
+        self.assertEqual(ctx.exception.code, code)
+        message = str(ctx.exception)
+        self.assertIn(code, message)
+        self.assertIn('Nothing was extracted or scanned.', message)
+        self.assertFalse(workspace_path(scan_id).exists())  # nothing left behind
+        return message
+
+    def extract(self, entries, scan_id=1):
+        make_zip(self.zip, entries)
+        return extract_project_zip(self.zip, scan_id)
+
+    def files_in(self, result):
+        return sorted(p.relative_to(result.code_dir).as_posix() for p in result.code_dir.rglob('*') if p.is_file())
+
+    def ignored(self, result):
+        return {(row['rule'], row['folder']) for row in result.coverage['ignored']}
+
+    def symlink(self, name):
+        info = zipfile.ZipInfo(name)
+        info.external_attr = 0o120777 << 16
+        return info
+
+    def test_extracts_files_into_code_dir(self):
+        result = self.extract({'app.py': b'print(1)', 'src/util.py': b'x = 1'}, 7)
+        self.assertEqual(result.code_dir, workspace_path(7) / 'code')
+        self.assertEqual((result.code_dir / 'src' / 'util.py').read_bytes(), b'x = 1')
+        self.assertEqual((result.files, result.bytes, result.skipped), (2, 13, 0))
+        self.assertEqual(result.coverage['ignored'], [])
+
+    def test_path_traversal_is_rejected_and_nothing_is_written_outside(self):
+        make_zip(self.zip, {'ok.py': b'1', 'x': ('../../evil.txt', b'pwned')})
+        self.assertRejected('SD-ZIP-PATH')
+        self.assertFalse((self.base / 'evil.txt').exists())
+        self.assertFalse((self.base / 'ws' / 'evil.txt').exists())
+
+    def test_absolute_drive_and_backslash_paths_are_rejected(self):
+        for bad in ('/etc/cron.d/x', 'C:/Windows/x.txt', '..\\evil.txt'):
+            make_zip(self.zip, {'x': (bad, b'1')})
+            self.assertRejected('SD-ZIP-PATH')
+
+    def test_traversal_inside_an_ignored_folder_is_still_rejected(self):
+        make_zip(self.zip, {'x': ('node_modules/../../evil', b'1'), 'a.py': b'1'})
+        self.assertRejected('SD-ZIP-PATH')
+
+    def test_symlink_in_kept_code_is_rejected_with_a_helpful_message(self):
+        make_zip(self.zip, {
+            'a': (self.symlink('docs/CLAUDE.md'), '/etc/passwd'),
+            'b': (self.symlink('docs/b.md'), '/etc/passwd'),
+            'c': (self.symlink('docs/c.md'), '/etc/passwd'),
+            'app.py': b'1',
+        })
+        message = self.assertRejected('SD-ZIP-SYMLINK')
+        self.assertIn('3 symbolic links', message)
+        self.assertIn("'docs/CLAUDE.md'", message)
+        self.assertIn('Fix:', message)
+
+    def test_symlinks_in_node_modules_do_not_reject_the_zip(self):
+        result = self.extract({
+            'app.js': b'1',
+            'node_modules/.bin/tool': (self.symlink('node_modules/.bin/tool'), '../tool/cli.js'),
+        })
+        self.assertEqual(self.files_in(result), ['app.js'])
+
+    def test_encrypted_entry_is_rejected(self):
+        make_zip(self.zip, {'secret.txt': b'1'})
+        data = bytearray(self.zip.read_bytes())
+        central = data.index(b'PK\x01\x02')
+        data[central + 8] |= 0x1  # "encrypted" bit in the general purpose flags
+        self.zip.write_bytes(bytes(data))
+        self.assertRejected('SD-ZIP-ENCRYPTED')
+
+    @override_settings(SCAN_MAX_FILES=2)
+    def test_too_many_files(self):
+        make_zip(self.zip, {f'f{i}.py': b'1' for i in range(3)})
+        self.assertRejected('SD-ZIP-FILES')
+
+    @override_settings(SCAN_MAX_ENTRIES=2)
+    def test_too_many_entries_is_rejected_before_the_zip_is_parsed(self):
+        make_zip(self.zip, {f'f{i}.py': b'1' for i in range(3)})
+        with patch('main_app.workspace.zipfile.ZipFile', side_effect=AssertionError('parsed')):
+            self.assertRejected('SD-ZIP-ENTRIES')
+
+    def test_zip64_zip_over_the_entry_limit_is_rejected_by_the_early_check(self):
+        self.zip.write_bytes(self.big_zip)
+        with override_settings(SCAN_MAX_ENTRIES=66_000), \
+                patch('main_app.workspace.zipfile.ZipFile', side_effect=AssertionError('parsed')):
+            self.assertRejected('SD-ZIP-ENTRIES')
+
+    @override_settings(SCAN_MAX_FILES=100_000)
+    def test_zip64_zip_under_the_entry_limit_is_accepted(self):
+        # Writing 70,000 real files takes about a minute on Windows, so only the copy step is skipped.
+        self.zip.write_bytes(self.big_zip)
+        with patch('main_app.workspace._extract', return_value=0):
+            self.assertEqual(extract_project_zip(self.zip, 1).files, BIG_ZIP_ENTRIES)
+
+    def test_ignored_folders_are_capped_to_one_summary_row(self):
+        entries = {f'd{i}/node_modules/x.js': b'12' for i in range(150)}
+        entries['app.py'] = b'1'
+        result = self.extract(entries)
+        rows = result.coverage['ignored']
+        self.assertEqual(len(rows), 101)
+        self.assertEqual(rows[-1], {'rule': 'other', 'folder': '50 more folders', 'files': 50, 'bytes': 100})
+        self.assertEqual(result.skipped, 150)
+        self.assertEqual(self.files_in(result), ['app.py'])
+        self.assertEqual(json.loads(json.dumps(result.coverage)), result.coverage)
+
+    @override_settings(SCAN_MAX_UPLOAD_BYTES=10)
+    def test_upload_size_is_checked_first(self):
+        make_zip(self.zip, {'a.py': b'1' * 100})
+        self.assertRejected('SD-ZIP-UPLOAD-SIZE')
+
+    @override_settings(SCAN_MAX_FILE_BYTES=10)
+    def test_oversized_file_is_skipped_and_recorded_not_rejected(self):
+        result = self.extract({'big.txt': b'a' * 11, 'ok.py': b'1'})
+        self.assertEqual(self.files_in(result), ['ok.py'])
+        self.assertEqual(result.coverage['too_large'], [{'name': 'big.txt', 'bytes': 11}])
+
+    @override_settings(SCAN_MAX_FILE_BYTES=10)
+    def test_zip_with_only_oversized_files_has_nothing_to_scan(self):
+        make_zip(self.zip, {'big.txt': b'a' * 11})
+        self.assertRejected('SD-ZIP-EMPTY')
+
+    @override_settings(SCAN_MAX_TOTAL_BYTES=15)
+    def test_total_size_too_large(self):
+        make_zip(self.zip, {'a.txt': b'a' * 10, 'b.txt': b'b' * 10})
+        self.assertRejected('SD-ZIP-SIZE')
+
+    @override_settings(SCAN_MAX_TOTAL_BYTES=15)
+    def test_ignored_files_never_count_towards_the_total(self):
+        result = self.extract({'a.py': b'1', 'node_modules/big.js': b'x' * 100})
+        self.assertEqual(self.files_in(result), ['a.py'])
+
+    @override_settings(SCAN_RATIO_FLOOR_BYTES=1000)
+    def test_extreme_compression_ratio_is_rejected(self):
+        make_zip(self.zip, {'zeros.bin': b'\0' * 2_000_000})
+        self.assertRejected('SD-ZIP-RATIO')
+
+    @override_settings(SCAN_RATIO_FLOOR_BYTES=1000)
+    def test_small_highly_compressible_file_below_floor_is_fine(self):
+        self.assertEqual(self.extract({'a.txt': b'a' * 500, 'b.py': b'ok'}).files, 2)
+
+    def test_header_that_lies_about_size_is_rejected(self):
+        make_zip(self.zip, {'a.txt': b'a' * 5000})
+        data = bytearray(self.zip.read_bytes())
+        central = data.index(b'PK\x01\x02')
+        data[central + 24:central + 28] = (10).to_bytes(4, 'little')  # declared size
+        self.zip.write_bytes(bytes(data))
+        self.assertRejected('SD-ZIP-CORRUPT')
+
+    def test_bytes_written_are_counted_not_just_declared(self):
+        # Pretend the planning step was fooled by a lying header: the copy loop
+        # must still stop once more than the limit has really been written.
+        make_zip(self.zip, {'a.txt': b'a' * 100})
+        with zipfile.ZipFile(self.zip) as zf:
+            info = zf.infolist()[0]
+        with override_settings(SCAN_MAX_FILE_BYTES=50), \
+                patch('main_app.workspace._plan', return_value=([(info, ('a.txt',))], {})):
+            self.assertRejected('SD-ZIP-SIZE')
+
+    def test_duplicate_names_are_rejected_ignoring_case(self):
+        make_zip(self.zip, {'src/App.py': b'1', 'src/app.py': b'2'})
+        message = self.assertRejected('SD-ZIP-DUPLICATE')
+        self.assertIn("'src/app.py'", message)
+
+    def test_always_ignored_folders_are_skipped_and_recorded(self):
+        result = self.extract({
+            'src/app.js': b'1', 'package-lock.json': b'{}', 'requirements.txt': b'x==1',
+            'node_modules/lib/index.js': b'2', 'a/node_modules/x.js': b'3', '__pycache__/m.pyc': b'4',
+            'lib/site-packages/p.py': b'5', '.tox/t.py': b'6', '.venv/bin/python': b'7',
+            'pkg/.gradle/c.bin': b'8', '__MACOSX/._app.js': b'9', 'src/.DS_Store': b'0',
+        })
+        self.assertEqual(self.files_in(result), ['package-lock.json', 'requirements.txt', 'src/app.js'])
+        self.assertEqual(result.skipped, 9)
+        self.assertEqual(self.ignored(result), {
+            ('node_modules', 'node_modules'), ('node_modules', 'a/node_modules'), ('__pycache__', '__pycache__'),
+            ('site-packages', 'lib/site-packages'), ('.tox', '.tox'), ('.venv', '.venv'),
+            ('.gradle', 'pkg/.gradle'), ('__macosx', '__MACOSX'), ('.DS_Store', 'src/.DS_Store'),
+        })
+
+    def test_folder_names_are_matched_ignoring_case(self):
+        result = self.extract({'a.py': b'1', 'Node_Modules/x.js': b'2'})
+        self.assertEqual(self.files_in(result), ['a.py'])
+
+    def test_folders_that_used_to_be_ignored_are_now_kept(self):
+        entries = {
+            'dist/bundle.js': b'1', 'packages/a/b.js': b'2', 'static/lib.min.js': b'3', '.env': b'K=1',
+            '.env.local': b'K=2', '.idea/w.xml': b'4', '.vscode/s.json': b'5', 'venv/bin/python': b'6',
+        }
+        self.assertEqual(self.files_in(self.extract(entries)), sorted(entries))
+
+    def test_marker_folders_are_ignored_only_when_the_marker_is_present(self):
+        cases = [
+            ('target', 'pom.xml'), ('target', 'Cargo.toml'), ('target', 'build.sbt'),
+            ('build', 'build.gradle'), ('build', 'build.gradle.kts'),
+            ('build', 'settings.gradle'), ('build', 'settings.gradle.kts'),
+            ('bin', 'App.csproj'), ('obj', 'App.fsproj'), ('obj', 'App.vbproj'), ('bin', '.classpath'),
+        ]
+        for folder, marker in cases:
+            with self.subTest(folder=folder, marker=marker):
+                without = self.extract({'src/a.py': b'1', f'{folder}/out.bin': b'2'})
+                self.assertEqual(self.files_in(without), sorted(['src/a.py', f'{folder}/out.bin']))
+                with_marker = self.extract({'src/a.py': b'1', f'{folder}/out.bin': b'2', marker: b'x'})
+                self.assertEqual(self.files_in(with_marker), sorted(['src/a.py', marker]))
+                self.assertEqual(self.ignored(with_marker), {(folder, folder)})
+
+    def test_classpath_only_counts_for_bin(self):
+        result = self.extract({'.classpath': b'x', 'obj/out.bin': b'2'})
+        self.assertEqual(self.files_in(result), ['.classpath', 'obj/out.bin'])
+
+    def test_marker_must_be_in_the_parent_folder_and_nested_folders_work(self):
+        result = self.extract({
+            'app/pom.xml': b'x', 'app/target/a.class': b'1', 'target/b.class': b'2', 'other/target/c.class': b'3',
+        })
+        self.assertEqual(self.files_in(result), ['app/pom.xml', 'other/target/c.class', 'target/b.class'])
+        self.assertEqual(self.ignored(result), {('target', 'app/target')})
+
+    def test_vendor_rules_for_go_php_and_ruby(self):
+        go = {'go.mod': b'x', 'main.go': b'1', 'vendor/modules.txt': b'x', 'vendor/dep/d.go': b'2'}
+        self.assertEqual(self.files_in(self.extract(go)), ['go.mod', 'main.go'])
+        no_modules = {'go.mod': b'x', 'vendor/dep/d.go': b'2'}
+        self.assertEqual(self.files_in(self.extract(no_modules)), ['go.mod', 'vendor/dep/d.go'])
+        php = {'composer.json': b'{}', 'index.php': b'1', 'vendor/autoload.php': b'2', 'vendor/x/y.php': b'3'}
+        self.assertEqual(self.files_in(self.extract(php)), ['composer.json', 'index.php'])
+        no_autoload = {'composer.json': b'{}', 'vendor/x/y.php': b'3'}
+        self.assertEqual(self.files_in(self.extract(no_autoload)), ['composer.json', 'vendor/x/y.php'])
+        ruby = {'Gemfile': b'x', 'vendor/bundle/g.rb': b'1', 'vendor/mine/m.rb': b'2'}
+        result = self.extract(ruby)
+        self.assertEqual(self.files_in(result), ['Gemfile', 'vendor/mine/m.rb'])
+        self.assertEqual(self.ignored(result), {('vendor/bundle', 'vendor/bundle')})
+        no_gemfile = {'vendor/bundle/g.rb': b'1'}
+        self.assertEqual(self.files_in(self.extract(no_gemfile)), ['vendor/bundle/g.rb'])
+
+    def test_any_folder_with_pyvenv_cfg_is_ignored(self):
+        result = self.extract({'app.py': b'1', 'myenv/pyvenv.cfg': b'home=/x', 'myenv/lib/x.py': b'2'})
+        self.assertEqual(self.files_in(result), ['app.py'])
+        self.assertEqual(self.ignored(result), {('pyvenv.cfg', 'myenv')})
+
+    def test_git_folder_is_skipped_and_recorded(self):
+        result = self.extract({'a.py': b'1', '.git/config': b'x', '.git/HEAD': b'ref'})
+        self.assertEqual(self.files_in(result), ['a.py'])
+        self.assertTrue(result.coverage['git_history_skipped'])
+        self.assertTrue(result.coverage['git_folder_in_zip'])
+
+    def test_zip_without_git_folder_is_recorded_as_such(self):
+        result = self.extract({'a.py': b'1'})
+        self.assertTrue(result.coverage['git_history_skipped'])
+        self.assertFalse(result.coverage['git_folder_in_zip'])
+
+    def test_coverage_record_is_plain_json_with_counts(self):
+        with override_settings(SCAN_MAX_FILE_BYTES=10):
+            result = self.extract({'a.py': b'1', 'node_modules/a.js': b'12', 'node_modules/b.js': b'12',
+                                   'big.bin': b'z' * 11})
+        self.assertEqual(result.coverage['ignored'],
+                         [{'rule': 'node_modules', 'folder': 'node_modules', 'files': 2, 'bytes': 4}])
+        self.assertEqual(result.coverage['too_large'], [{'name': 'big.bin', 'bytes': 11}])
+        self.assertEqual(json.loads(json.dumps(result.coverage)), result.coverage)
+
+    def test_messages_never_show_control_or_bidi_characters(self):
+        evil = ['evil\u202egpj.exe', '\x07bell.py', 'zero\u200bwidth.py']
+        make_zip(self.zip, {name: (self.symlink(name), 'x') for name in evil})
+        with self.assertLogs('main_app.workspace', 'WARNING') as logs:
+            message = self.assertRejected('SD-ZIP-SYMLINK')
+        for raw in ('\u202e', '\x07', '\u200b'):
+            self.assertNotIn(raw, message)
+        self.assertIn("'evil?gpj.exe'", message)
+        self.assertIn('\\u202e', logs.output[0])  # the log keeps the name, escaped by repr()
+
+    def test_long_names_are_shortened_but_keep_the_extension(self):
+        name = 'a' * 200 + '.py'
+        make_zip(self.zip, {'x': (self.symlink(name), 'y')})
+        message = self.assertRejected('SD-ZIP-SYMLINK')
+        self.assertNotIn('a' * 100, message)
+        self.assertIn("....py'", message)
+
+    def test_nested_archive_is_just_a_file_and_never_opened(self):
+        inner = io.BytesIO()
+        make_zip(inner, {'deep.txt': b'secret'})
+        result = self.extract({'readme.md': b'hi', 'vendor_pack.zip': inner.getvalue()})
+        self.assertTrue((result.code_dir / 'vendor_pack.zip').is_file())
+        self.assertFalse((result.code_dir / 'deep.txt').exists())
+
+    def test_zip_with_only_archives_is_rejected(self):
+        make_zip(self.zip, {'inner.zip': b'PK\x03\x04junk'})
+        self.assertRejected('SD-ZIP-ARCHIVES')
+
+    def test_empty_or_all_ignored_zip_is_rejected(self):
+        make_zip(self.zip, {'node_modules/a.js': b'1'})
+        self.assertRejected('SD-ZIP-EMPTY')
+
+    def test_rar_and_non_zip_uploads_fail_with_clear_messages(self):
+        self.zip.write_bytes(b'Rar!\x1a\x07\x00' + b'0' * 20)
+        self.assertIn('Only ZIP files are supported for now', self.assertRejected('SD-ZIP-UNSUPPORTED'))
+        self.zip.write_bytes(b'just text, named .zip')
+        self.assertIn('not a valid ZIP', self.assertRejected('SD-ZIP-INVALID'))
+
+    def test_retry_replaces_leftover_workspace(self):
+        stale = workspace_path(3) / 'code'
+        stale.mkdir(parents=True)
+        (stale / 'old.txt').write_text('old')
+        result = self.extract({'new.py': b'1'}, 3)
+        self.assertFalse((result.code_dir / 'old.txt').exists())
+        self.assertTrue((result.code_dir / 'new.py').exists())
+
+    def test_cleanup_removes_workspace_and_tolerates_missing(self):
+        self.extract({'a.py': b'1'}, 4)
+        cleanup_workspace(4)
+        self.assertFalse(workspace_path(4).exists())
+        cleanup_workspace(4)  # second call must not fail
+
+
+class FakeLeftover:
+    def __init__(self):
+        self.removed = False
+
+    def remove(self, force=False):
+        self.removed = True
+
+
+class FakeContainer:
+    def __init__(self, owner, kwargs):
+        self.owner = owner
+        self.out = next(Path(src) for src, v in kwargs['volumes'].items() if v['bind'] == '/out')
+        self.status = 'created'
+        self.killed = self.removed = False
+
+    @property
+    def attrs(self):
+        code = 137 if self.killed else self.owner.exit_code
+        return {'State': {'ExitCode': code, 'OOMKilled': self.owner.oom}}
+
+    def start(self):
+        self.status = 'running'
+        if self.owner.link_to:
+            os.symlink(self.owner.link_to, self.out / 'semgrep.json')
+        elif self.owner.output is not None:
+            (self.out / 'semgrep.json').write_text(self.owner.output)
+
+    def wait(self, timeout=None):
+        self.owner.wait_timeout = timeout
+        if self.owner.wait_error:
+            raise self.owner.wait_error
+        if self.owner.hang and not self.killed:
+            raise requests.exceptions.ReadTimeout()
+        self.status = 'exited'
+
+    def reload(self):
+        pass
+
+    def logs(self, tail=20, stdout=True, stderr=True):
+        return b'boom\nline2'
+
+    def kill(self):
+        self.killed = True
+        self.status = 'exited'
+
+    def remove(self, force=False):
+        self.removed = True
+
+
+class FakeDocker:
+    """Stands in for docker.from_env(): records what the runner asks for."""
+
+    def __init__(self, exit_code=0, oom=False, output='{"results": []}', hang=False,
+                 create_error=None, link_to=None, wait_error=None, leftovers=()):
+        self.exit_code, self.oom, self.output = exit_code, oom, output
+        self.hang, self.create_error, self.link_to = hang, create_error, link_to
+        self.wait_error, self.leftovers = wait_error, list(leftovers)
+        self.created = self.container = self.wait_timeout = self.list_filters = None
+        self.containers = self  # so fake.containers.create(...) works
+
+    def create(self, **kwargs):
+        if self.create_error:
+            raise self.create_error
+        self.created = kwargs
+        self.container = FakeContainer(self, kwargs)
+        return self.container
+
+    def list(self, all=False, filters=None):
+        self.list_filters = filters
+        return list(self.leftovers)
+
+
+class ToolRunnerTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.workspace = self.base / 'ws'
+        self.workdir = self.workspace / '5'
+        (self.workdir / 'code').mkdir(parents=True)
+        (self.workdir / 'code' / 'app.py').write_text('x = 1')
+        self.rules = self.base / 'p-default.yml'
+        self.rules.write_text('rules: []')
+        user = f'{os.getuid()}:{os.getgid()}' if hasattr(os, 'getuid') else '1000:1000'
+        override = override_settings(SCAN_WORKSPACE=str(self.workspace),
+                                     SEMGREP_RULES_PATH=str(self.rules), TOOL_RUN_USER=user)
+        override.enable()
+        self.addCleanup(override.disable)
+        self.rule = SimpleNamespace(tool='semgrep', timeout_seconds=60)
+
+    def run_with(self, workdir=None, **options):
+        fake = FakeDocker(**options)
+        with patch('main_app.tool_runner.docker.from_env', return_value=fake):
+            result = run_tool_container(self.rule, workdir or self.workdir)
+        return result, fake
+
+    def assertFailed(self, result, code):
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error_code, code)
+        self.assertIn(code, result.error_message)
+        self.assertNotIn(str(self.base), result.error_message)  # no server paths in messages
+
+    def can_symlink(self):
+        try:
+            os.symlink(self.rules, self.base / 'probe')
+        except OSError:
+            self.skipTest('this system cannot create symlinks')
+
+    def test_container_is_created_with_exactly_the_locked_down_options(self):
+        result, fake = self.run_with()
+        kw = fake.created
+        self.assertIn('@sha256:', kw['image'])
+        self.assertEqual(kw['image'], settings.SEMGREP_IMAGE)
+        self.assertEqual(kw['network_mode'], 'none')
+        self.assertTrue(kw['read_only'])
+        self.assertEqual(kw['tmpfs'], {'/tmp': ''})
+        self.assertEqual(kw['environment'], {'HOME': '/tmp'})
+        self.assertEqual(kw['cap_drop'], ['ALL'])
+        self.assertEqual(kw['security_opt'], ['no-new-privileges'])
+        self.assertEqual(kw['user'], settings.TOOL_RUN_USER)
+        self.assertEqual(kw['mem_limit'], settings.TOOL_MEMORY_LIMIT)
+        self.assertEqual(kw['memswap_limit'], kw['mem_limit'])
+        self.assertEqual(kw['pids_limit'], settings.TOOL_PIDS_LIMIT)
+        self.assertEqual(kw['nano_cpus'], int(settings.TOOL_CPUS * 1_000_000_000))
+        self.assertIn('--disable-version-check', kw['command'])
+        self.assertIn('--metrics=off', kw['command'])
+        self.assertEqual(kw['labels'], {'securedeploy': 'tool-run', 'securedeploy.scan': '5'})
+        self.assertEqual({v['bind']: v['mode'] for v in kw['volumes'].values()},
+                         {'/src/target': 'ro', '/rules/p-default.yml': 'ro', '/out': 'rw'})
+        self.assertEqual(set(kw['volumes']), {str((self.workdir / 'code').resolve()),
+                                              str(self.rules.resolve()),
+                                              str((self.workdir / 'out').resolve())})
+
+    def test_success_returns_ok_and_the_output_path(self):
+        result, fake = self.run_with(output='{"results": [{"check_id": "x"}]}')
+        self.assertTrue(result.ok)
+        self.assertEqual(result.output_path, (self.workdir / 'out').resolve() / 'semgrep.json')
+        self.assertEqual(read_json_output(result.output_path)['results'][0]['check_id'], 'x')
+        self.assertTrue(fake.container.removed)
+
+    def test_oom_killed_fails_even_though_a_valid_empty_json_exists(self):
+        result, fake = self.run_with(oom=True, exit_code=137)
+        self.assertFailed(result, 'SD-TOOL-OOM')
+        self.assertTrue(result.oom_killed)
+        self.assertTrue((self.workdir / 'out' / 'semgrep.json').exists())  # it was there; we ignored it
+        self.assertTrue(fake.container.removed)
+
+    def test_exit_137_and_other_non_zero_exit_codes_fail(self):
+        for code, expected in ((137, 'SD-TOOL-KILLED'), (2, 'SD-TOOL-EXIT'), (1, 'SD-TOOL-EXIT')):
+            with self.subTest(exit_code=code):
+                result, fake = self.run_with(exit_code=code)
+                self.assertFailed(result, expected)
+                self.assertEqual(result.exit_code, code)
+                self.assertTrue(fake.container.removed)
+
+    def test_timeout_kills_and_removes_the_container(self):
+        result, fake = self.run_with(hang=True)
+        self.assertFailed(result, 'SD-TOOL-TIMEOUT')
+        self.assertTrue(result.timed_out)
+        self.assertTrue(fake.container.killed)
+        self.assertTrue(fake.container.removed)
+
+    def test_docker_error_while_waiting_returns_a_failed_result(self):
+        result, fake = self.run_with(wait_error=APIError('boom'))
+        self.assertFailed(result, 'SD-TOOL-DOCKER')
+        self.assertTrue(fake.container.removed)
+
+    def test_rule_timeout_above_the_celery_limit_is_clamped(self):
+        self.rule = SimpleNamespace(tool='semgrep', timeout_seconds=900)
+        result, fake = self.run_with()
+        self.assertEqual(fake.wait_timeout, settings.CELERY_TASK_SOFT_TIME_LIMIT - 30)
+
+    def test_default_tool_timeout_is_below_the_celery_soft_limit(self):
+        self.assertLess(settings.TOOL_TIMEOUT_SECONDS, settings.CELERY_TASK_SOFT_TIME_LIMIT - 30)
+        self.rule = SimpleNamespace(tool='semgrep', timeout_seconds=None)
+        result, fake = self.run_with()
+        self.assertEqual(fake.wait_timeout, settings.TOOL_TIMEOUT_SECONDS)
+
+    def test_failure_logs_the_container_output_but_not_in_the_message(self):
+        with self.assertLogs('main_app.tool_runner', 'WARNING') as logs:
+            result, _ = self.run_with(exit_code=2)
+        self.assertTrue(any('boom' in line for line in logs.output))
+        self.assertNotIn('boom', result.error_message)
+
+    def test_leftover_containers_of_the_same_scan_are_removed_first(self):
+        old = FakeLeftover()
+        result, fake = self.run_with(leftovers=[old])
+        self.assertTrue(old.removed)
+        self.assertEqual(fake.list_filters, {'label': 'securedeploy.scan=5'})
+        self.assertTrue(result.ok)
+
+    def test_stale_output_from_an_earlier_try_is_never_used(self):
+        (self.workdir / 'out').mkdir()
+        (self.workdir / 'out' / 'semgrep.json').write_text('{"results": []}')
+        result, _ = self.run_with(output=None)  # the container writes nothing this time
+        self.assertFailed(result, 'SD-TOOL-OUTPUT-MISSING')
+
+    def test_docker_down_image_missing_and_rules_missing_fail_without_raising(self):
+        with patch('main_app.tool_runner.docker.from_env', side_effect=DockerException('down')):
+            self.assertFailed(run_tool_container(self.rule, self.workdir), 'SD-TOOL-DOCKER')
+        result, fake = self.run_with(create_error=ImageNotFound('missing'))
+        self.assertFailed(result, 'SD-TOOL-IMAGE')
+        with override_settings(SEMGREP_RULES_PATH=str(self.base / 'nope.yml')):
+            result, fake = self.run_with()
+        self.assertFailed(result, 'SD-TOOL-CONFIG')
+        self.assertIsNone(fake.created)
+
+    def test_unsupported_tool_and_bad_run_user_are_refused(self):
+        self.rule = SimpleNamespace(tool='trivy', timeout_seconds=60)
+        result, fake = self.run_with()
+        self.assertFailed(result, 'SD-TOOL-UNSUPPORTED')
+        self.rule = SimpleNamespace(tool='semgrep', timeout_seconds=60)
+        for bad in ('0:0', 'abc', '1000'):
+            with self.subTest(user=bad), override_settings(TOOL_RUN_USER=bad):
+                result, fake = self.run_with()
+                self.assertFailed(result, 'SD-TOOL-CONFIG')
+                self.assertIsNone(fake.created)
+
+    def test_workdir_outside_the_workspace_is_refused_before_any_container(self):
+        elsewhere = self.base / 'elsewhere' / '5'
+        (elsewhere / 'code').mkdir(parents=True)
+        for bad in (self.workspace / '..' / 'evil' / '5', elsewhere, self.workspace):
+            with self.subTest(workdir=str(bad)):
+                result, fake = self.run_with(workdir=bad)
+                self.assertFailed(result, 'SD-TOOL-PATH')
+                self.assertIsNone(fake.created)
+
+    def test_invalid_scan_ids_are_refused(self):
+        for name in ('abc', '-1', '5.0', '12/../x'):
+            with self.subTest(name=name):
+                (self.workspace / name).mkdir(parents=True, exist_ok=True)
+                (self.workspace / name / 'code').mkdir(exist_ok=True)
+                result, fake = self.run_with(workdir=self.workspace / name)
+                self.assertFailed(result, 'SD-TOOL-SCANID')
+                self.assertIsNone(fake.created)
+
+    def test_symlinked_code_dir_is_refused(self):
+        self.can_symlink()
+        shutil.rmtree(self.workdir / 'code')
+        (self.base / 'real').mkdir()
+        os.symlink(self.base / 'real', self.workdir / 'code', target_is_directory=True)
+        result, fake = self.run_with()
+        self.assertFailed(result, 'SD-TOOL-PATH')
+        self.assertIsNone(fake.created)
+
+    def test_symlinked_output_is_rejected_and_never_read(self):
+        self.can_symlink()
+        secret = self.base / 'secret.json'
+        secret.write_text('{"leak": 1}')
+        with patch('main_app.tool_runner.json.loads') as loads:
+            result, _ = self.run_with(link_to=secret)
+        self.assertFailed(result, 'SD-TOOL-OUTPUT-UNSAFE')
+        loads.assert_not_called()
+
+    @override_settings(MAX_TOOL_OUTPUT_BYTES=10)
+    def test_oversized_output_is_rejected(self):
+        result, _ = self.run_with(output='{"results": []}')
+        self.assertFailed(result, 'SD-TOOL-OUTPUT-SIZE')
+
+    def test_invalid_or_non_object_json_is_rejected(self):
+        for text in ('not json', '[]', '"text"'):
+            with self.subTest(text=text):
+                result, _ = self.run_with(output=text)
+                self.assertFailed(result, 'SD-TOOL-OUTPUT-JSON')
+
+
+@skipUnless(shutil.which('docker') and settings.SCAN_RUNNER == 'docker'
+            and Path(settings.SEMGREP_RULES_PATH).is_file(),
+            'needs Docker, SCAN_RUNNER=docker and infra/semgrep/p-default.yml')
+class ToolRunnerDockerTests(SimpleTestCase):
+    def test_real_semgrep_run_on_a_tiny_project(self):
+        with TemporaryDirectory() as tmp:
+            workdir = Path(tmp) / 'ws' / '9'
+            (workdir / 'code').mkdir(parents=True)
+            (workdir / 'code' / 'app.py').write_text('print("hello")\n')
+            user = f'{os.getuid()}:{os.getgid()}' if hasattr(os, 'getuid') else '1000:1000'
+            with override_settings(SCAN_WORKSPACE=str(Path(tmp) / 'ws'), TOOL_RUN_USER=user):
+                result = run_tool_container(SimpleNamespace(tool='semgrep', timeout_seconds=300), workdir)
+            if result.error_code == 'SD-TOOL-IMAGE':
+                self.skipTest('the pinned Semgrep image is not pulled on this machine')
+            self.assertTrue(result.ok, result.error_message)
+            self.assertIsInstance(read_json_output(result.output_path)['results'], list)
+
+
+FIXTURE = Path(__file__).resolve().parent / 'fixtures' / 'semgrep_sample.json'
+
+
+def semgrep_result(**over):
+    result = {
+        'check_id': 'rules.python.lang.eval-detected',
+        'path': '/src/target/app/main.py',
+        'start': {'line': 7, 'col': 1},
+        'end': {'line': 7, 'col': 9},
+        'extra': {'message': 'Avoid eval', 'severity': 'ERROR',
+                  'metadata': {'cwe': ['CWE-95: Eval Injection']}},
+    }
+    result.update(over)
+    return result
+
+
+class StubParserTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+
+    def parse(self, data):
+        path = self.base / 'semgrep.json'
+        path.write_text(json.dumps(data))
+        return parse_semgrep_stub(path)
+
+    def test_fixture_gives_six_findings(self):
+        findings, errors = parse_semgrep_stub(FIXTURE)
+        self.assertEqual(len(findings), 6)
+        self.assertEqual({f['tool'] for f in findings}, {'semgrep'})
+        first, raw = findings[0], json.loads(FIXTURE.read_text())['results'][0]
+        self.assertEqual(first['rule_id'], raw['check_id'])
+        self.assertEqual(first['title'], raw['check_id'].rsplit('.', 1)[-1])
+        self.assertEqual(first['line'], raw['start']['line'])
+        self.assertEqual(first['description'], raw['extra']['message'][:1000])
+        self.assertEqual(first['cve'], '')
+
+    def test_severity_mapping(self):
+        findings, _ = parse_semgrep_stub(FIXTURE)
+        self.assertEqual(sorted(f['severity'] for f in findings),
+                         ['high', 'high', 'info', 'info', 'medium', 'medium'])
+
+    def test_cwe_handling(self):
+        findings, _ = parse_semgrep_stub(FIXTURE)
+        self.assertEqual(findings[0]['cwe'], 'CWE-89')
+        self.assertTrue(any(len(f['cwes']) > 1 for f in findings))
+        for f in findings:
+            self.assertEqual(f['cwe'], f['cwes'][0] if f['cwes'] else '')
+        self.assertTrue(any(f['cwes'] == [] and f['cwe'] == '' for f in findings))
+        meta = {'cwe': 'CWE-79: XSS'}
+        findings, _ = self.parse({'results': [semgrep_result(extra={'message': 'm', 'severity': 'ERROR', 'metadata': meta})]})
+        self.assertEqual(findings[0]['cwes'], ['CWE-79'])
+
+    def test_paths_are_relative(self):
+        findings, _ = parse_semgrep_stub(FIXTURE)
+        for f in findings:
+            self.assertFalse(f['file'].startswith('/'))
+            self.assertNotIn('/src/target', f['file'])
+        findings, errors = self.parse({'results': [
+            semgrep_result(path='/etc/passwd'), semgrep_result(path='/src/target/../x.py'),
+            semgrep_result(path='/src/target/ok.py')]})
+        self.assertEqual([f['file'] for f in findings], ['ok.py'])
+        self.assertEqual([e['type'] for e in errors], ['MalformedResult'] * 2)
+
+    def test_long_values_are_clipped(self):
+        extra = {'message': 'm' * 20000, 'severity': 'ERROR', 'metadata': {}}
+        findings, _ = self.parse({'results': [semgrep_result(
+            check_id='a' * 1000, path='/src/target/' + 'p' * 5000, extra=extra)]})
+        f = findings[0]
+        self.assertEqual(len(f['rule_id']), 255)
+        self.assertEqual(len(f['title']), 255)
+        self.assertEqual(len(f['file']), 500)
+        self.assertEqual(len(f['description']), 1000)
+
+    def test_no_source_code_is_stored(self):
+        marker = 'SECRET_SOURCE_MARKER'
+        extra = {'message': 'ok', 'severity': 'ERROR', 'lines': marker, 'fingerprint': marker,
+                 'metavars': {'$X': {'abstract_content': marker}}, 'metadata': {}}
+        findings, _ = self.parse({'results': [semgrep_result(extra=extra)]})
+        self.assertNotIn(marker, json.dumps(findings))
+        data = json.loads(FIXTURE.read_text())
+        _, errors = parse_semgrep_stub(FIXTURE)
+        self.assertEqual(len(errors), len(data['errors']))
+        for error in errors:
+            self.assertEqual(set(error), {'type', 'path'})
+        for raw in data['errors']:
+            self.assertNotIn(raw['message'][:40], json.dumps(errors))
+
+    def test_malformed_results_become_errors(self):
+        valid = semgrep_result()
+        findings, errors = self.parse({'results': [1, {}, {'check_id': 'x'}, valid]})
+        self.assertEqual(len(findings), 1)
+        self.assertEqual([e['index'] for e in errors], [0, 1, 2])
+        self.assertEqual({e['type'] for e in errors}, {'MalformedResult'})
+
+    def test_empty_and_odd_shapes(self):
+        self.assertEqual(self.parse({'results': [], 'errors': []}), ([], []))
+        self.assertEqual(self.parse({}), ([], []))
+        self.assertEqual(self.parse({'results': 'no', 'errors': 5}), ([], []))
+        _, errors = self.parse({'errors': [{'type': ['PartialParsing', ['x']], 'path': '/src/target/a.js',
+                                            'message': 'code here'}, 7]})
+        self.assertEqual(errors, [{'type': 'PartialParsing', 'path': 'a.js'},
+                                  {'type': 'SemgrepError', 'path': ''}])
+
+    def test_too_many_errors_are_capped(self):
+        _, errors = self.parse({'errors': [{'type': 'X'}] * 500})
+        self.assertEqual(len(errors), 201)
+        self.assertEqual(errors[-1], {'type': 'TooManyErrors', 'count': 300})
+
+    def test_nul_is_removed(self):
+        findings, _ = self.parse({'results': [semgrep_result(check_id='a\x00b.c\x00d')]})
+        self.assertEqual(findings[0]['rule_id'], 'ab.cd')
+        self.assertEqual(findings[0]['title'], 'cd')
+
+    def test_unsafe_or_bad_file_raises(self):
+        bad = self.base / 'bad.json'
+        bad.write_text('not json')
+        with self.assertRaises(ToolError):
+            parse_semgrep_stub(bad)
+        with self.assertRaises(ToolError):
+            parse_semgrep_stub(self.base / 'missing.json')
+        link = self.base / 'link.json'
+        try:
+            os.symlink(FIXTURE, link)
+        except OSError:
+            return
+        with self.assertRaises(ToolError):
+            parse_semgrep_stub(link)
+
+
+class FakeRunnerTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.workspace = self.base / 'ws'
+        self.workdir = self.workspace / '5'
+        (self.workdir / 'code').mkdir(parents=True)
+        override = override_settings(
+            SCAN_WORKSPACE=str(self.workspace), SCAN_RUNNER='fake', DEBUG=True,
+            ALLOW_FAKE_RUNNER=False, SEMGREP_RULES_PATH=str(self.base / 'missing.yml'),
+            TOOL_RUN_USER='0:0')
+        override.enable()
+        self.addCleanup(override.disable)
+        self.rule = SimpleNamespace(tool='semgrep', timeout_seconds=60)
+
+    def run_fake(self, rule=None, workdir=None):
+        with patch('main_app.tool_runner.docker.from_env', side_effect=AssertionError('docker used')) as env:
+            result = run_tool(rule or self.rule, workdir or self.workdir)
+        env.assert_not_called()
+        return result
+
+    def test_fake_run_copies_the_fixture_without_docker(self):
+        result = self.run_fake()
+        self.assertTrue(result.ok)
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.output_path, self.workdir / 'out' / 'semgrep.json')
+        self.assertEqual(result.output_path.read_bytes(), FIXTURE.read_bytes())
+        findings, _ = parse_semgrep_stub(result.output_path)
+        self.assertEqual(len(findings), 6)
+
+    def test_bad_runner_name_is_refused(self):
+        for name in ('podman', ''):
+            with override_settings(SCAN_RUNNER=name):
+                result = self.run_fake()
+            self.assertFalse(result.ok)
+            self.assertEqual(result.error_code, 'SD-TOOL-CONFIG')
+        self.assertFalse((self.workdir / 'out').exists())
+
+    def test_workdir_outside_the_workspace_is_refused(self):
+        outside = self.base / 'other' / '5'
+        (outside / 'code').mkdir(parents=True)
+        result = self.run_fake(workdir=outside)
+        self.assertEqual(result.error_code, 'SD-TOOL-PATH')
+        self.assertFalse((outside / 'out').exists())
+
+    def test_out_dir_is_fresh(self):
+        (self.workdir / 'out').mkdir()
+        (self.workdir / 'out' / 'old.txt').write_text('old')
+        self.assertTrue(self.run_fake().ok)
+        self.assertFalse((self.workdir / 'out' / 'old.txt').exists())
+
+    def test_refused_when_debug_is_off(self):
+        with override_settings(DEBUG=False):
+            result = self.run_fake()
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error_code, 'SD-TOOL-CONFIG')
+        self.assertIn('disabled', result.error_message)
+        self.assertFalse((self.workdir / 'out').exists())
+
+    def test_allowed_when_debug_is_off_but_explicitly_allowed(self):
+        with override_settings(DEBUG=False, ALLOW_FAKE_RUNNER=True):
+            self.assertTrue(self.run_fake().ok)
+
+    def test_unsupported_tool(self):
+        result = self.run_fake(rule=SimpleNamespace(tool='bandit', timeout_seconds=60))
+        self.assertEqual(result.error_code, 'SD-TOOL-UNSUPPORTED')
+
+    def test_missing_fixture_has_its_own_message(self):
+        with patch('main_app.tool_runner.FAKE_FIXTURE', self.base / 'nope.json'):
+            result = self.run_fake()
+        self.assertEqual(result.error_code, 'SD-TOOL-CONFIG')
+        self.assertIn('The sample scan file is missing.', result.error_message)
+        self.assertNotIn(str(self.base), result.error_message)
+
+    def test_docker_runner_is_dispatched_once(self):
+        sentinel = object()
+        with override_settings(SCAN_RUNNER='docker'), \
+                patch('main_app.tool_runner.run_tool_container', return_value=sentinel) as run:
+            result = run_tool(self.rule, self.workdir)
+        self.assertIs(result, sentinel)
+        run.assert_called_once_with(self.rule, self.workdir)
+
+
+class SaveFindingsTests(TestCase):
+    def setUp(self):
+        owner = get_user_model().objects.create_user('owner', password=PW)
+        project = Project.objects.create(owner=owner, name='Mine', description='d', zip_file='p/a.zip')
+        self.scan = Scan.objects.create(project=project)
+        self.scan2 = Scan.objects.create(project=project)
+
+    def finding(self, n=1, severity='high', **over):
+        data = {'rule_id': f'rule.{n}', 'title': f'title {n}', 'severity': severity, 'cwe': 'CWE-89',
+                'cwes': ['CWE-89'], 'cve': '', 'file': f'a{n}.py', 'line': n, 'description': 'd',
+                'tool': 'ignored', 'scan': 'ignored', 'status': 'fixed'}
+        data.update(over)
+        return data
+
+    def test_rows_are_created(self):
+        result = save_findings(self.scan, 'semgrep', [self.finding(1), self.finding(2, 'low')])
+        self.assertEqual((result.saved, result.dropped), (2, 0))
+        row = Finding.objects.get(scan=self.scan, rule_id='rule.1')
+        self.assertEqual((row.tool, row.severity, row.file, row.line, row.cwes, row.status),
+                         ('semgrep', 'high', 'a1.py', 1, ['CWE-89'], 'open'))
+
+    def test_saving_twice_does_not_duplicate(self):
+        for _ in range(2):
+            save_findings(self.scan, 'semgrep', [self.finding(1), self.finding(2)])
+        self.assertEqual(Finding.objects.filter(scan=self.scan).count(), 2)
+
+    def test_other_tool_and_other_scan_are_untouched(self):
+        save_findings(self.scan, 'bandit', [self.finding(1)])
+        save_findings(self.scan2, 'semgrep', [self.finding(2)])
+        save_findings(self.scan, 'semgrep', [self.finding(3)])
+        save_findings(self.scan, 'semgrep', [])
+        self.assertEqual(Finding.objects.filter(scan=self.scan, tool='bandit').count(), 1)
+        self.assertEqual(Finding.objects.filter(scan=self.scan2, tool='semgrep').count(), 1)
+        self.assertEqual(Finding.objects.filter(scan=self.scan, tool='semgrep').count(), 0)
+
+    def test_cap_keeps_the_most_severe(self):
+        findings = [self.finding(1, 'info'), self.finding(2, 'high'), self.finding(3, 'critical'),
+                    self.finding(4, 'low'), self.finding(5, 'medium')]
+        with override_settings(MAX_FINDINGS_PER_TOOL=3), self.assertLogs('main_app.finding_store', 'WARNING'):
+            result = save_findings(self.scan, 'semgrep', findings)
+        self.assertEqual((result.saved, result.dropped), (3, 2))
+        self.assertEqual(set(Finding.objects.values_list('severity', flat=True)),
+                         {'critical', 'high', 'medium'})
+
+    def test_failed_insert_keeps_the_old_rows(self):
+        save_findings(self.scan, 'semgrep', [self.finding(1)])
+        with patch('main_app.finding_store.Finding.objects.bulk_create', side_effect=RuntimeError('boom')):
+            with self.assertRaises(RuntimeError):
+                save_findings(self.scan, 'semgrep', [self.finding(2)])
+        self.assertEqual(list(Finding.objects.values_list('rule_id', flat=True)), ['rule.1'])
+
+
+class StubParserHostileTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def parse(self, results):
+        path = Path(self.tmp.name) / 'semgrep.json'
+        path.write_text(json.dumps({'results': results}))
+        return parse_semgrep_stub(path)
+
+    def test_paths_going_up_or_absolute_become_errors(self):
+        findings, errors = self.parse([semgrep_result(path='../../etc/passwd'),
+                                       semgrep_result(path='/etc/passwd'),
+                                       semgrep_result(path='/src/target/../../etc/passwd')])
+        self.assertEqual(findings, [])
+        self.assertEqual([e['type'] for e in errors], ['MalformedResult'] * 3)
+        self.assertNotIn('passwd', json.dumps(errors))
+
+    def test_nul_in_rule_id_is_removed(self):
+        findings, _ = self.parse([semgrep_result(check_id='a\x00b.c\x00d')])
+        self.assertEqual(findings[0]['rule_id'], 'ab.cd')
+
+    def test_message_that_is_a_dict_does_not_crash(self):
+        extra = {'message': {'a': 'b'}, 'severity': 'ERROR', 'metadata': {}}
+        findings, errors = self.parse([semgrep_result(extra=extra)])
+        self.assertEqual(len(findings), 1)
+        self.assertIsInstance(findings[0]['description'], str)
+        self.assertEqual(errors, [])
+
+    def test_huge_line_number_becomes_none(self):
+        findings, _ = self.parse([semgrep_result(start={'line': 99999999999}),
+                                  semgrep_result(start={'line': 2147483647}),
+                                  semgrep_result(start={'line': 2147483648})])
+        self.assertEqual([f['line'] for f in findings], [None, 2147483647, None])
+
+    def test_severity_names(self):
+        words = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'ERROR', 'WARNING', 'INFO', 'weird', None]
+        results = [semgrep_result(extra={'message': 'm', 'severity': w, 'metadata': {}}) for w in words]
+        findings, _ = self.parse(results)
+        self.assertEqual([f['severity'] for f in findings],
+                         ['critical', 'high', 'medium', 'low', 'high', 'medium', 'info', 'info', 'info'])
+
+
+class ScanEnvMixin:
+    """Temp media + workspace, fake runner on, one project with a small real ZIP."""
+
+    def setup_env(self, zip_entries=None):
+        media = self.enterContext(TemporaryDirectory())
+        workspace = self.enterContext(TemporaryDirectory())
+        self.enterContext(override_settings(MEDIA_ROOT=media, SCAN_WORKSPACE=workspace,
+                                            SCAN_RUNNER='fake', DEBUG=True, ALLOW_FAKE_RUNNER=False))
+        os.makedirs(Path(media) / 'projects')
+        make_zip(Path(media) / 'projects' / 'demo.zip',
+                 zip_entries or {'app/main.py': b'print(1)\n'})
+        self.owner = User.objects.create_user('scan-owner', password=PW)
+        self.project = Project.objects.create(owner=self.owner, name='Demo', description='d',
+                                              zip_file='projects/demo.zip')
+
+    def make_rule(self, tool='semgrep', level='basic', enabled=True, min_severity='medium', timeout=300):
+        return ScanRule.objects.create(tool=tool, level=level, enabled=enabled,
+                                       min_severity=min_severity, timeout_seconds=timeout)
+
+    def run_new_scan(self, level='basic'):
+        scan = Scan.objects.create(project=self.project, level=level)
+        run_scan.run(scan.pk)
+        scan.refresh_from_db()
+        return scan
+
+    def assertWorkspaceGone(self, scan):
+        self.assertFalse(workspace_path(scan.pk).exists())
+
+
+class RunScanWiringTests(ScanEnvMixin, TestCase):
+    def setUp(self):
+        self.setup_env()
+
+    def test_happy_path_basic(self):
+        self.make_rule()
+        scan = self.run_new_scan()
+        self.assertEqual((scan.status, scan.error), ('completed', ''))
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 4)
+        self.assertEqual(sorted(Finding.objects.filter(scan=scan).values_list('severity', flat=True)),
+                         ['high', 'high', 'medium', 'medium'])
+        entry = scan.tool_runs['tools']['semgrep']
+        self.assertEqual({k: entry[k] for k in ('status', 'saved', 'dropped_by_cap',
+                                                'filtered_by_min_severity', 'level', 'min_severity', 'timeout')},
+                         {'status': 'completed', 'saved': 4, 'dropped_by_cap': 0,
+                          'filtered_by_min_severity': 2, 'level': 'basic', 'min_severity': 'medium',
+                          'timeout': 300})
+        self.assertEqual(len(entry['parse_errors']), 3)
+        self.assertIn('ignored', scan.tool_runs['coverage'])
+        self.assertTrue(scan.tool_runs['notes'])
+        self.assertWorkspaceGone(scan)
+        self.assertTrue(Report.objects.filter(scan=scan).exists())
+
+    def test_malicious_zip_fails_the_scan(self):
+        make_zip(Path(settings.MEDIA_ROOT) / 'projects' / 'demo.zip', {'../evil.py': b'x'})
+        self.make_rule()
+        scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'failed')
+        self.assertIn('SD-ZIP-PATH', scan.error)
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 0)
+        self.assertWorkspaceGone(scan)
+
+    def test_no_enabled_rule_fails(self):
+        scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'failed')
+        self.assertEqual(scan.error, 'No scan rule is enabled for this level.')
+        self.make_rule(enabled=False)
+        scan = self.run_new_scan()
+        self.assertEqual(scan.error, 'No scan rule is enabled for this level.')
+
+    def test_missing_zip_file_fails(self):
+        (Path(settings.MEDIA_ROOT) / 'projects' / 'demo.zip').unlink()
+        self.make_rule()
+        scan = self.run_new_scan()
+        self.assertEqual((scan.status, scan.error), ('failed', 'The uploaded ZIP file is missing.'))
+
+    def test_tool_failure_fails_the_scan(self):
+        self.make_rule()
+        failed = ToolRunResult(ok=False, error_code='SD-TOOL-TIMEOUT',
+                               error_message='Scan failed (SD-TOOL-TIMEOUT). The scan took too long.')
+        with patch('main_app.tasks.run_tool', return_value=failed):
+            scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'failed')
+        self.assertEqual(scan.error, failed.error_message)
+        self.assertEqual(scan.error.count('Scan failed'), 1)
+        self.assertEqual(scan.error.count('SD-TOOL-TIMEOUT'), 1)
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 0)
+        self.assertEqual(scan.tool_runs['tools']['semgrep']['status'], 'failed')
+        self.assertEqual(scan.tool_runs['tools']['semgrep']['error_code'], 'SD-TOOL-TIMEOUT')
+        self.assertWorkspaceGone(scan)
+
+    def test_parser_tool_error_has_the_code_once(self):
+        self.make_rule()
+        def bad_parser(path):
+            raise ToolError('SD-TOOL-OUTPUT-JSON', 'The tool result is not valid JSON.')
+        with patch.dict(tasks.PARSERS, {'semgrep': bad_parser}):
+            scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'failed')
+        self.assertEqual(scan.error.count('Scan failed'), 1)
+        self.assertEqual(scan.error.count('SD-TOOL-OUTPUT-JSON'), 1)
+        self.assertIn('not valid JSON', scan.error)
+        self.assertEqual(scan.tool_runs['tools']['semgrep']['error_code'], 'SD-TOOL-OUTPUT-JSON')
+        self.assertWorkspaceGone(scan)
+
+    def test_fake_runner_refused_when_debug_is_off(self):
+        self.make_rule()
+        with override_settings(DEBUG=False):
+            scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'failed')
+        self.assertIn('SD-TOOL-CONFIG', scan.error)
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 0)
+
+    def test_level_selection(self):
+        self.make_rule(level='basic')
+        self.make_rule(level='advanced', min_severity='info')
+        self.make_rule(tool='trivy', level='advanced', enabled=False)
+        calls = []
+
+        def spy(rule, workdir):
+            calls.append((rule.tool, rule.level))
+            return tool_runner.run_tool(rule, workdir)
+
+        with patch('main_app.tasks.run_tool', side_effect=spy):
+            self.run_new_scan('basic')
+            self.assertEqual(calls, [('semgrep', 'basic')])
+            calls.clear()
+            scan = self.run_new_scan('advanced')
+        self.assertEqual(calls, [('semgrep', 'advanced')])
+        self.assertEqual(set(scan.tool_runs['tools']), {'semgrep'})
+
+    def test_enabled_tool_without_runner_is_skipped_and_scan_fails_if_alone(self):
+        self.make_rule(tool='trivy', level='advanced', min_severity='info')
+        scan = self.run_new_scan('advanced')
+        self.assertEqual(scan.status, 'failed')
+        self.assertEqual(scan.error, 'No scan tool is available for this level.')
+        self.assertEqual(scan.tool_runs['tools']['trivy']['status'], 'skipped: no runner yet')
+        self.assertWorkspaceGone(scan)
+
+    def test_completed_scan_keeps_the_skipped_entry(self):
+        self.make_rule()
+        self.make_rule(tool='trufflehog')
+        scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'completed')
+        self.assertEqual(scan.tool_runs['tools']['semgrep']['status'], 'completed')
+        self.assertEqual(scan.tool_runs['tools']['trufflehog']['status'], 'skipped: no runner yet')
+
+    def test_rerun_after_a_crash_does_not_duplicate_findings(self):
+        self.make_rule()
+        scan = self.run_new_scan()
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 4)
+        Scan.objects.filter(pk=scan.pk).update(status='running')
+        run_scan.run(scan.pk)
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 4)
+
+    def test_unexpected_exception_gives_generic_error_and_cleans_up(self):
+        self.make_rule()
+        with patch('main_app.tasks.run_tool', side_effect=RuntimeError('secret /srv/x')), \
+                self.assertLogs('main_app.tasks', 'ERROR'):
+            scan = self.run_new_scan()
+        self.assertEqual((scan.status, scan.error), ('failed', tasks.GENERIC_ERROR))
+        self.assertNotIn('secret', scan.error)
+        self.assertWorkspaceGone(scan)
+
+    def test_soft_time_limit_fails_and_cleans_up(self):
+        self.make_rule()
+        with patch('main_app.tasks.run_tool', side_effect=SoftTimeLimitExceeded()):
+            scan = self.run_new_scan()
+        self.assertEqual((scan.status, scan.error), ('failed', 'Scan timed out.'))
+        self.assertWorkspaceGone(scan)
+
+    def test_min_severity_filtering_is_counted(self):
+        for level, minimum, saved, filtered in (('basic', 'medium', 4, 2), ('advanced', 'info', 6, 0)):
+            self.make_rule(level=level, min_severity=minimum)
+            entry = self.run_new_scan(level).tool_runs['tools']['semgrep']
+            self.assertEqual((entry['saved'], entry['filtered_by_min_severity']), (saved, filtered))
+        ScanRule.objects.filter(level='basic').update(min_severity='high')
+        scan = self.run_new_scan('basic')
+        entry = scan.tool_runs['tools']['semgrep']
+        self.assertEqual((entry['saved'], entry['filtered_by_min_severity']), (2, 4))
+        self.assertEqual(set(Finding.objects.filter(scan=scan).values_list('severity', flat=True)), {'high'})
+
+    def test_unknown_min_severity_keeps_everything(self):
+        self.make_rule(min_severity='bogus')
+        scan = self.run_new_scan()
+        entry = scan.tool_runs['tools']['semgrep']
+        self.assertEqual((entry['saved'], entry['filtered_by_min_severity']), (6, 0))
+
+    def test_cleanup_failure_does_not_hide_the_real_error(self):
+        make_zip(Path(settings.MEDIA_ROOT) / 'projects' / 'demo.zip', {'../evil.py': b'x'})
+        self.make_rule()
+        with patch('main_app.tasks.cleanup_workspace', side_effect=OSError('disk')), \
+                self.assertLogs('main_app.tasks', 'ERROR'):
+            scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'failed')
+        self.assertIn('SD-ZIP-PATH', scan.error)
+
+
+class SeedScanRulesTests(TestCase):
+    def seed(self):
+        call_command('seed_scan_rules', stdout=io.StringIO())
+
+    def test_creates_the_rules_and_is_idempotent(self):
+        self.seed()
+        self.seed()
+        self.assertEqual(ScanRule.objects.count(), 6)
+        basic = ScanRule.objects.get(tool='semgrep', level='basic')
+        advanced = ScanRule.objects.get(tool='semgrep', level='advanced')
+        self.assertEqual((basic.enabled, basic.min_severity, basic.timeout_seconds), (True, 'medium', 300))
+        self.assertEqual((advanced.enabled, advanced.min_severity), (True, 'info'))
+        self.assertEqual(set(ScanRule.objects.filter(enabled=True).values_list('tool', flat=True)), {'semgrep'})
+        self.assertEqual(set(ScanRule.objects.values_list('tool', flat=True)),
+                         {'semgrep', 'trufflehog', 'trivy', 'clamav'})
