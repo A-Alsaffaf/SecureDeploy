@@ -1,12 +1,10 @@
 import { Navigate } from 'react-router-dom'
-import { useAuth } from '../services/auth'
 import ProtectedRoute from './ProtectedRoute'
 
-export default function StaffRoute({ children }) {
-  const { user } = useAuth()
+export default function StaffRoute({ children, user, loading }) {
 
   return (
-    <ProtectedRoute>
+    <ProtectedRoute user={user} loading={loading}>
       {user?.is_staff ? children : <Navigate to="/dashboard" replace />}
     </ProtectedRoute>
   )

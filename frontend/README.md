@@ -2,6 +2,8 @@
 
 Routes are defined in `src/App.jsx`, shared components live in `src/components`, feature pages are grouped under `src/pages`, and API/authentication code lives in `src/services`.
 
+`App.jsx` owns the current user and passes it to the navigation and route guards. Sign-in pages receive `setUser` so successful authentication updates the app. `services/api.js` provides the shared Axios client and token refresh; `services/authService.js` exports sign-in, registration, Google sign-in, session restoration, and logout functions.
+
 The original Home, Login, Signup, and Dashboard pages are retained. Other pages are placeholders for their owners to implement in separate issues. No new styling is included in the routing shell.
 
 ## Page routes
@@ -42,3 +44,11 @@ npm.cmd run dev -- --port 5173 --strictPort
 Open http://localhost:5173. The backend defaults to http://localhost:8000/api; set `VITE_API_URL` in `.env` to override it. The backend must allow the frontend origin through `CORS_ALLOWED_ORIGINS`.
 
 Build with `npm.cmd run build`.
+
+## Google sign-in
+
+Set `VITE_GOOGLE_CLIENT_ID` in `frontend/.env` to the same public OAuth client ID configured as `GOOGLE_CLIENT_ID` in `backend/.env`. Authorize the frontend origin (for example `http://localhost:5173`) for that Web application client in Google Cloud. Restart Vite after changing its environment file.
+
+Login and Register use Google's standard Identity Services button. Its credential is sent to `POST /api/auth/google/`; the backend verifies it and returns the SecureDeploy user and JWTs. Both password and Google authentication send staff to `/admin` and regular users to `/dashboard`.
+
+If the client ID is missing or Google's script cannot load, password authentication remains available. Custom page styling is deferred.

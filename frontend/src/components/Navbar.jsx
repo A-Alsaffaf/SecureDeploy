@@ -1,21 +1,7 @@
 // Replaces the <nav> in base.html
-import { Link, useNavigate } from 'react-router-dom'
-import { useAuth } from '../services/auth'
+import { Link } from 'react-router-dom'
 
-export default function NavBar() {
-  const { user, loading, logout } = useAuth()
-  const navigate = useNavigate()
-
-  const handleLogout = async () => {
-    try {
-      await logout()
-    } catch {
-      // Local session is cleared by logout even if the API is unavailable.
-    } finally {
-      navigate('/')
-    }
-  }
-
+export default function Navbar({ user, loading, handleLogout }) {
   return (
     <nav aria-label="Main navigation">
       <Link to="/">Homepage</Link>
