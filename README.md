@@ -86,6 +86,8 @@ The app runs at `http://localhost:5173`.
 
 Postgres: `localhost:5433`, user `sd`, password `dev`, database `securedeploy`.
 
+Testing a scan end to end with Postman: [docs/testing-the-scan-flow.md](docs/testing-the-scan-flow.md).
+
 ### Environment variables (`backend/.env`)
 
 | Variable | Description |
