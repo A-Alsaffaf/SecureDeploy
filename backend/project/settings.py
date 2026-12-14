@@ -203,5 +203,6 @@ TOOL_PIDS_LIMIT = int(os.getenv('TOOL_PIDS_LIMIT', '128'))
 TOOL_TIMEOUT_SECONDS = int(os.getenv('TOOL_TIMEOUT_SECONDS', '300'))
 TOOL_RUN_USER = os.getenv('TOOL_RUN_USER', '1000:1000')
 MAX_TOOL_OUTPUT_BYTES = int(os.getenv('MAX_TOOL_OUTPUT_BYTES', str(50 * 1024 * 1024)))
+MAX_TOOL_OUTPUT_LINES = int(os.getenv('MAX_TOOL_OUTPUT_LINES', '100000'))
 ALLOW_FAKE_RUNNER = os.getenv('ALLOW_FAKE_RUNNER', 'False') == 'True'  # fake runner is refused when DEBUG is off, unless this is set
 MAX_FINDINGS_PER_TOOL = int(os.getenv('MAX_FINDINGS_PER_TOOL', '2000'))

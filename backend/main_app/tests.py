@@ -34,7 +34,7 @@ from django.conf import settings
 from docker.errors import APIError, DockerException, ImageNotFound
 from .finding_store import save_findings
 from .stub_parsers import parse_semgrep_stub
-from .tool_runner import ToolError, ToolRunResult, read_json_output, run_tool, run_tool_container
+from .tool_runner import ToolError, ToolRunResult, read_json_output, read_jsonl_output, run_tool, run_tool_container
 
 PW = 'S3cure-pass!'
 
@@ -1379,6 +1379,132 @@ class ToolRunnerTests(SimpleTestCase):
             with self.subTest(text=text):
                 result, _ = self.run_with(output=text)
                 self.assertFailed(result, 'SD-TOOL-OUTPUT-JSON')
+
+
+class ReadJsonlOutputTests(SimpleTestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+
+    def write(self, content):
+        path = self.base / 'out.jsonl'
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+        return path
+
+    def test_normal_file_returns_every_object(self):
+        objects, errors = read_jsonl_output(self.write('{"a": 1}\n{"b": 2}\n'))
+        self.assertEqual(objects, [{'a': 1}, {'b': 2}])
+        self.assertEqual(errors, [])
+
+    def test_empty_file_returns_nothing(self):
+        self.assertEqual(read_jsonl_output(self.write('')), ([], []))
+
+    def test_blank_lines_are_skipped_and_still_counted(self):
+        objects, errors = read_jsonl_output(self.write('{"a": 1}\r\n\r\n   \n{bad\n'))
+        self.assertEqual(objects, [{'a': 1}])
+        self.assertEqual(errors, [{'type': 'InvalidLine', 'line': 4}])
+
+    def test_one_bad_line_among_good_ones(self):
+        objects, errors = read_jsonl_output(self.write('{"a": 1}\nnot json\n{"b": 2}\n'))
+        self.assertEqual(objects, [{'a': 1}, {'b': 2}])
+        self.assertEqual(errors, [{'type': 'InvalidLine', 'line': 2}])
+
+    def test_truncated_last_line_is_one_bad_line(self):
+        objects, errors = read_jsonl_output(self.write('{"a": 1}\n{"b": 2, "c'))
+        self.assertEqual(objects, [{'a': 1}])
+        self.assertEqual(errors, [{'type': 'InvalidLine', 'line': 2}])
+
+    def test_lines_that_are_not_objects_are_reported(self):
+        objects, errors = read_jsonl_output(self.write('[1, 2]\n"text"\n5\nnull\n{"a": 1}\n'))
+        self.assertEqual(objects, [{'a': 1}])
+        self.assertEqual([e['line'] for e in errors], [1, 2, 3, 4])
+        self.assertTrue(all(e['type'] == 'InvalidLine' for e in errors))
+
+    def test_invalid_utf8_is_one_bad_line(self):
+        objects, errors = read_jsonl_output(self.write(b'{"a": 1}\n\xff\xfe{"b": 2}\n{"c": 3}\n'))
+        self.assertEqual(objects, [{'a': 1}, {'c': 3}])
+        self.assertEqual(errors, [{'type': 'InvalidLine', 'line': 2}])
+
+    def test_deep_nesting_does_not_crash_the_read(self):
+        deep = '[' * 100000 + '\n' + '{"a":' * 100000 + '\n{"ok": 1}\n'
+        objects, errors = read_jsonl_output(self.write(deep))
+        self.assertEqual(objects, [{'ok': 1}])
+        self.assertEqual([e['line'] for e in errors], [1, 2])
+
+    def test_json_loads_gets_text_not_bytes(self):
+        with patch('main_app.tool_runner.json.loads', return_value={}) as loads:
+            read_jsonl_output(self.write('{"a": 1}\n'))
+        self.assertIsInstance(loads.call_args.args[0], str)
+
+    @override_settings(MAX_TOOL_OUTPUT_LINES=3)
+    def test_line_cap_keeps_the_first_lines_and_reports_the_rest(self):
+        text = ''.join('{"n": %d}\n' % n for n in range(5))
+        objects, errors = read_jsonl_output(self.write(text))
+        self.assertEqual(objects, [{'n': 0}, {'n': 1}, {'n': 2}])
+        self.assertEqual(errors, [{'type': 'TooManyLines', 'line': 3}])
+
+    @override_settings(MAX_TOOL_OUTPUT_LINES=3)
+    def test_line_cap_is_applied_before_splitting(self):
+        class SpyBytes(bytes):
+            calls = []
+
+            def split(self, sep=None, maxsplit=-1):
+                self.calls.append((sep, maxsplit))
+                return super().split(sep, maxsplit)
+
+        with patch('main_app.tool_runner._read_output_bytes', return_value=SpyBytes(b'{"n": 1}\n' * 10)):
+            read_jsonl_output(self.base / 'unused')
+        self.assertEqual(SpyBytes.calls, [(b'\n', 3)])
+
+    @override_settings(MAX_TOOL_OUTPUT_LINES=3)
+    def test_exactly_the_cap_is_not_too_many(self):
+        objects, errors = read_jsonl_output(self.write('{"n": 1}\n{"n": 2}\n{"n": 3}\n'))
+        self.assertEqual(len(objects), 3)
+        self.assertEqual(errors, [])
+
+    def test_symlink_is_rejected_and_never_read(self):
+        secret = self.write('{"leak": 1}\n')
+        link = self.base / 'link.jsonl'
+        try:
+            os.symlink(secret, link)
+        except OSError:
+            self.skipTest('this system cannot create symlinks')
+        with patch('main_app.tool_runner.json.loads') as loads:
+            with self.assertRaises(ToolError) as caught:
+                read_jsonl_output(link)
+        self.assertEqual(caught.exception.code, 'SD-TOOL-OUTPUT-UNSAFE')
+        loads.assert_not_called()
+
+    @override_settings(MAX_TOOL_OUTPUT_BYTES=10)
+    def test_oversized_file_is_rejected(self):
+        with self.assertRaises(ToolError) as caught:
+            read_jsonl_output(self.write('{"a": 1}\n{"b": 2}\n'))
+        self.assertEqual(caught.exception.code, 'SD-TOOL-OUTPUT-SIZE')
+
+    def test_missing_file_and_directory_are_rejected(self):
+        with self.assertRaises(ToolError) as caught:
+            read_jsonl_output(self.base / 'nope.jsonl')
+        self.assertEqual(caught.exception.code, 'SD-TOOL-OUTPUT-MISSING')
+        with self.assertRaises(ToolError) as caught:
+            read_jsonl_output(self.base)
+        self.assertEqual(caught.exception.code, 'SD-TOOL-OUTPUT-UNSAFE')
+
+    def test_no_line_text_or_path_in_errors_or_logs(self):
+        secret = 'SECRET-TOKEN-123'
+        path = self.write(('{"a": "%s"\n["%s"]\n' % (secret, secret)).encode() + b'\xff' + secret.encode() + b'\n')
+        with self.assertNoLogs():
+            objects, errors = read_jsonl_output(path)
+        self.assertEqual(len(errors), 3)
+        self.assertNotIn(secret, str(errors))
+        self.assertNotIn(str(self.base), str(errors))
+        self.assertEqual(set(errors[0]), {'type', 'line'})
+
+    def test_read_json_output_still_reads_one_object(self):
+        self.assertEqual(read_json_output(self.write('{"a": 1}')), {'a': 1})
+        with self.assertRaises(ToolError) as caught:
+            read_json_output(self.write('[1]'))
+        self.assertEqual(caught.exception.code, 'SD-TOOL-OUTPUT-JSON')
 
 
 @skipUnless(shutil.which('docker') and settings.SCAN_RUNNER == 'docker'

@@ -132,8 +132,8 @@ def _semgrep_container_kwargs(code_dir, rules_file, out_dir, scan_id):
     )
 
 
-def read_json_output(path):
-    """Read the tool's JSON as untrusted data. The parser step reuses this."""
+def _read_output_bytes(path):
+    """Safely read a tool output file as untrusted bytes. Shared by the JSON and JSON-lines readers."""
     path = Path(path)
     limit = settings.MAX_TOOL_OUTPUT_BYTES
     try:
@@ -156,6 +156,12 @@ def read_json_output(path):
             raise ToolError("SD-TOOL-OUTPUT-UNSAFE", "The tool result cannot be read safely.")
     if len(data) > limit:
         raise ToolError("SD-TOOL-OUTPUT-SIZE", "The tool result is too large.")
+    return data
+
+
+def read_json_output(path):
+    """Read the tool's JSON as untrusted data. The parser step reuses this."""
+    data = _read_output_bytes(path)
     try:
         parsed = json.loads(data)
     except (ValueError, RecursionError):
@@ -163,6 +169,34 @@ def read_json_output(path):
     if not isinstance(parsed, dict):
         raise ToolError("SD-TOOL-OUTPUT-JSON", "The tool result is not valid JSON.")
     return parsed
+
+
+def read_jsonl_output(path):
+    """Read a JSON-lines file (one object per line) as untrusted data.
+
+    Returns (objects, errors). A bad line is reported by number only, never by content.
+    Past MAX_TOOL_OUTPUT_LINES the read stops and reports TooManyLines.
+    """
+    data = _read_output_bytes(path)
+    cap = settings.MAX_TOOL_OUTPUT_LINES
+    lines = data.split(b"\n", cap)   # the cap is applied before splitting, so memory stays bounded
+    too_many = len(lines) > cap and lines[cap].strip() != b""
+    objects, errors = [], []
+    for number, raw in enumerate(lines[:cap], start=1):
+        if not raw.strip():
+            continue
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):   # UnicodeDecodeError is a ValueError
+            errors.append({"type": "InvalidLine", "line": number})
+            continue
+        if isinstance(value, dict):
+            objects.append(value)
+        else:
+            errors.append({"type": "InvalidLine", "line": number})
+    if too_many:
+        errors.append({"type": "TooManyLines", "line": cap})
+    return objects, errors
 
 
 def _effective_timeout(rule):
