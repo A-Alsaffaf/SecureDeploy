@@ -56,10 +56,10 @@ export default function App() {
       <Navbar user={user} loading={loading} handleLogout={handleLogout} />
       <main>
         <Routes>
-          <Route path="/" element={<Homepage />} />
+          <Route path="/" element={<Homepage user={user} loading={loading} />} />
           <Route path="/login" element={<GuestRoute user={user} loading={loading}><SigninPage setUser={setUser} /></GuestRoute>} />
           <Route path="/signup" element={<GuestRoute user={user} loading={loading}><SignupPage setUser={setUser} /></GuestRoute>} />
-          <Route path="/dashboard" element={<ProtectedRoute user={user} loading={loading}><Dashboard /></ProtectedRoute>} />
+          <Route path="/dashboard" element={<ProtectedRoute user={user} loading={loading}><Dashboard user={user} /></ProtectedRoute>} />
           <Route path="/projects" element={<ProtectedRoute user={user} loading={loading}><ProjectsPage /></ProtectedRoute>} />
           <Route path="/projects/new" element={<ProtectedRoute user={user} loading={loading}><ProjectFormPage /></ProtectedRoute>} />
           <Route path="/projects/:id/edit" element={<ProtectedRoute user={user} loading={loading}><ProjectFormPage /></ProtectedRoute>} />
