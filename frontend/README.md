@@ -4,7 +4,7 @@ Routes are defined in `src/App.jsx`, shared components live in `src/components`,
 
 `App.jsx` owns the current user and passes it to the navigation and route guards. Sign-in pages receive `setUser` so successful authentication updates the app. `services/api.js` provides the shared Axios client and token refresh; `services/authService.js` exports sign-in, registration, Google sign-in, session restoration, and logout functions.
 
-Landing, Login, Signup, Dashboard, Projects list, Create/Edit project, and Project detail have functionality. Other pages are placeholders for their owners to implement in separate issues. Styling is deferred.
+Landing, Login, Signup, Dashboard, Projects list, Create/Edit project, Project detail, and Finding detail have functionality. Other pages are placeholders for their owners to implement in separate issues. Styling is deferred.
 
 ## Page routes
 
@@ -76,6 +76,16 @@ Field validation errors from the API are displayed on the form, including size a
 Page 7 at `/projects/:id` loads project information with `getProjectById` and scan history through `services/scanService.js` using `GET /api/scans/?project=<id>`. It displays every returned scan, newest first, and links to the existing New scan and Scan detail routes. Those scan page features belong to their respective owners.
 
 `components/projects/ScoreTrend.jsx` plots completed and partial scans with numeric scores, oldest to newest, using SVG with no chart dependency. A zero score remains zero; scans without available scores are not plotted. Partial results may have incomplete coverage. Empty, single-scan, loading, error, and retry states are covered. No backend changes are needed for page 7.
+
+## Finding detail
+
+Page 10 at `/findings/:id` uses `services/findingService.js` to retrieve the finding, save its status, and request an explanation. It shows severity, tool/rule, CWE/CWEs, OWASP, CVE, file/line, description, and a link back to its scan.
+
+The four status values are `open`, `fixed`, `false_positive`, and `accepted_risk`. Saving sends only `{ status }` using PUT and merges the returned status without discarding the finding details or explanation.
+
+Saved `ai_explanation` is displayed on load. When none exists, Explain this finding calls `POST /api/findings/<id>/explain/` with an empty JSON object and displays its `answer`. The existing backend saves that explanation and enforces ownership, throttling, and provider access. The frontend makes no automatic AI request and exposes no provider key. Explanations render as escaped text, with paragraphs separated by blank lines.
+
+Loading, missing-finding, validation, rate-limit, and assistant-unavailable errors are displayed. Finding ownership remains enforced by the existing backend, including for staff. No backend changes or dependencies were added for page 10.
 
 ## Security practices applied
 

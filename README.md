@@ -210,7 +210,7 @@ Each scan has at most one report (`reports.scan_id` is unique).
 | --- | --- | --- | --- | --- |
 | GET | `/api/findings/:id/` | Finding details | Owner | Implemented |
 | PUT | `/api/findings/:id/` | Update status (`open`, `fixed`, `false_positive`, `accepted_risk`). Only `status` is writable. | Owner | Implemented |
-| POST | `/api/findings/:id/explain/` | Generate an AI-assisted explanation | Owner | Planned |
+| POST | `/api/findings/:id/explain/` | Generate or retrieve a saved AI-assisted explanation | Owner | Implemented |
 
 ### Feedback
 
