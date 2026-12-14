@@ -237,7 +237,7 @@ Each scan has at most one report (`reports.scan_id` is unique).
 | `/signup` | Sign up | Guests only | Implemented |
 | `/login` | Log in | Guests only | Implemented |
 | `/dashboard` | Dashboard | Signed-in users | Implemented |
-| `/projects/:id` | Project and scan history | Signed-in users | Planned |
+| `/projects/:id` | Project details, scan history, and score trend | Signed-in users | Implemented |
 | `/scans/:id` | Scan progress and findings | Signed-in users | Planned |
 | `/feedback` | Submit feedback | Signed-in users | Planned |
 | `/admin/feedback` | Review feedback | Admin | Planned |

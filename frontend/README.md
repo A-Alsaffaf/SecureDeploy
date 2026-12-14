@@ -4,7 +4,7 @@ Routes are defined in `src/App.jsx`, shared components live in `src/components`,
 
 `App.jsx` owns the current user and passes it to the navigation and route guards. Sign-in pages receive `setUser` so successful authentication updates the app. `services/api.js` provides the shared Axios client and token refresh; `services/authService.js` exports sign-in, registration, Google sign-in, session restoration, and logout functions.
 
-Landing, Login, Signup, Dashboard, Projects list, and Create/Edit project have functionality. Other pages are placeholders for their owners to implement in separate issues. Styling is deferred.
+Landing, Login, Signup, Dashboard, Projects list, Create/Edit project, and Project detail have functionality. Other pages are placeholders for their owners to implement in separate issues. Styling is deferred.
 
 ## Page routes
 
@@ -61,17 +61,21 @@ The user Dashboard loads the welcome message, projects, and scans through `servi
 
 The Dashboard shows project and scan counts, queued/running scans, project links, and the five newest scans with their status, level, score, and creation date. Scores appear for completed or partial scans; unavailable scores are labeled accordingly. Loading, empty, and error/retry states are included.
 
-`components/dashboard/ThreatPulse.jsx` reserves the Threat pulse panel for its feature owner; it does not fetch threat data yet. Project and scan detail links use the existing routes, whose page implementations are tracked separately.
+`components/dashboard/ThreatPulse.jsx` reserves the Threat pulse panel for its feature owner; it does not fetch threat data yet. Project and scan detail links use the existing routes. The scan detail implementation is tracked separately.
 
 ## Projects
 
 `services/projectService.js` wraps project list, retrieve, create, update, and delete requests. Pages 5-6 use `/projects` for the list, `/projects/new` to create, and `/projects/:id/edit` to edit.
 
-Create requires a name, description, and ZIP upload. Edit loads the current project and sends a multipart PATCH; omitting the replacement archive keeps the existing file. Successful saves return to the list. Delete asks for confirmation and removes the project from the list after the API succeeds. The page 7 detail UI remains a separate issue.
+Create requires a name, description, and ZIP upload. Edit loads the current project and sends a multipart PATCH; omitting the replacement archive keeps the existing file. Successful saves return to the list. Delete asks for confirmation and removes the project from the list after the API succeeds.
 
 The backend exposes owner-only GET/PUT/PATCH/DELETE at `/api/projects/<id>/`. Other users, including staff, receive 404 for projects they do not own. `owner` remains read-only. JSON and multipart updates are accepted. The existing upload serializer is reused and now checks `SCAN_MAX_UPLOAD_BYTES` using the same default as the extraction worker (150 MiB); its existing ZIP/RAR acceptance is preserved, while these forms request ZIP files. Archive extraction safety checks remain in the worker.
 
 Field validation errors from the API are displayed on the form, including size and file type. API tests are in `backend/main_app/test_projects.py`.
+
+Page 7 at `/projects/:id` loads project information with `getProjectById` and scan history through `services/scanService.js` using `GET /api/scans/?project=<id>`. It displays every returned scan, newest first, and links to the existing New scan and Scan detail routes. Those scan page features belong to their respective owners.
+
+`components/projects/ScoreTrend.jsx` plots completed and partial scans with numeric scores, oldest to newest, using SVG with no chart dependency. A zero score remains zero; scans without available scores are not plotted. Partial results may have incomplete coverage. Empty, single-scan, loading, error, and retry states are covered. No backend changes are needed for page 7.
 
 ## Security practices applied
 
