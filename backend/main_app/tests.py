@@ -10,9 +10,12 @@ from unittest.mock import patch
 User = get_user_model()
 
 from django.contrib.auth import get_user_model
+from celery.exceptions import SoftTimeLimitExceeded
+from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase, override_settings
 
-from .models import Finding, Project, Report, Scan
+from . import tasks, tool_runner
+from .models import Finding, Project, Report, Scan, ScanRule
 from .tasks import run_scan
 from .workspace import UnsafeArchiveError, cleanup_workspace, extract_project_zip, workspace_path
 import os
@@ -25,7 +28,7 @@ from django.conf import settings
 from docker.errors import APIError, DockerException, ImageNotFound
 from .finding_store import save_findings
 from .stub_parsers import parse_semgrep_stub
-from .tool_runner import ToolError, read_json_output, run_tool, run_tool_container
+from .tool_runner import ToolError, ToolRunResult, read_json_output, run_tool, run_tool_container
 
 PW = 'S3cure-pass!'
 
@@ -198,7 +201,13 @@ class GoogleSignInTests(APITestCase):
 class RunScanTaskTests(APITransactionTestCase):
     def setUp(self):
         media_root = self.enterContext(TemporaryDirectory())
-        self.enterContext(override_settings(MEDIA_ROOT=media_root))
+        workspace = self.enterContext(TemporaryDirectory())
+        self.enterContext(override_settings(MEDIA_ROOT=media_root, SCAN_WORKSPACE=workspace,
+                                            SCAN_RUNNER="fake", DEBUG=True))
+        os.makedirs(Path(media_root) / "projects")
+        make_zip(Path(media_root) / "projects" / "demo.zip", {"app/main.py": b"print(1)\n"})
+        ScanRule.objects.create(tool="semgrep", level="basic", enabled=True,
+                                min_severity="medium", timeout_seconds=300)
 
         self.owner = User.objects.create_user("report-owner", password=PW)
         self.other_user = User.objects.create_user("other-user", password=PW)
@@ -1336,3 +1345,259 @@ class SaveFindingsTests(TestCase):
             with self.assertRaises(RuntimeError):
                 save_findings(self.scan, 'semgrep', [self.finding(2)])
         self.assertEqual(list(Finding.objects.values_list('rule_id', flat=True)), ['rule.1'])
+
+
+class StubParserHostileTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def parse(self, results):
+        path = Path(self.tmp.name) / 'semgrep.json'
+        path.write_text(json.dumps({'results': results}))
+        return parse_semgrep_stub(path)
+
+    def test_paths_going_up_or_absolute_become_errors(self):
+        findings, errors = self.parse([semgrep_result(path='../../etc/passwd'),
+                                       semgrep_result(path='/etc/passwd'),
+                                       semgrep_result(path='/src/target/../../etc/passwd')])
+        self.assertEqual(findings, [])
+        self.assertEqual([e['type'] for e in errors], ['MalformedResult'] * 3)
+        self.assertNotIn('passwd', json.dumps(errors))
+
+    def test_nul_in_rule_id_is_removed(self):
+        findings, _ = self.parse([semgrep_result(check_id='a\x00b.c\x00d')])
+        self.assertEqual(findings[0]['rule_id'], 'ab.cd')
+
+    def test_message_that_is_a_dict_does_not_crash(self):
+        extra = {'message': {'a': 'b'}, 'severity': 'ERROR', 'metadata': {}}
+        findings, errors = self.parse([semgrep_result(extra=extra)])
+        self.assertEqual(len(findings), 1)
+        self.assertIsInstance(findings[0]['description'], str)
+        self.assertEqual(errors, [])
+
+    def test_huge_line_number_becomes_none(self):
+        findings, _ = self.parse([semgrep_result(start={'line': 99999999999}),
+                                  semgrep_result(start={'line': 2147483647}),
+                                  semgrep_result(start={'line': 2147483648})])
+        self.assertEqual([f['line'] for f in findings], [None, 2147483647, None])
+
+    def test_severity_names(self):
+        words = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'ERROR', 'WARNING', 'INFO', 'weird', None]
+        results = [semgrep_result(extra={'message': 'm', 'severity': w, 'metadata': {}}) for w in words]
+        findings, _ = self.parse(results)
+        self.assertEqual([f['severity'] for f in findings],
+                         ['critical', 'high', 'medium', 'low', 'high', 'medium', 'info', 'info', 'info'])
+
+
+class ScanEnvMixin:
+    """Temp media + workspace, fake runner on, one project with a small real ZIP."""
+
+    def setup_env(self, zip_entries=None):
+        media = self.enterContext(TemporaryDirectory())
+        workspace = self.enterContext(TemporaryDirectory())
+        self.enterContext(override_settings(MEDIA_ROOT=media, SCAN_WORKSPACE=workspace,
+                                            SCAN_RUNNER='fake', DEBUG=True, ALLOW_FAKE_RUNNER=False))
+        os.makedirs(Path(media) / 'projects')
+        make_zip(Path(media) / 'projects' / 'demo.zip',
+                 zip_entries or {'app/main.py': b'print(1)\n'})
+        self.owner = User.objects.create_user('scan-owner', password=PW)
+        self.project = Project.objects.create(owner=self.owner, name='Demo', description='d',
+                                              zip_file='projects/demo.zip')
+
+    def make_rule(self, tool='semgrep', level='basic', enabled=True, min_severity='medium', timeout=300):
+        return ScanRule.objects.create(tool=tool, level=level, enabled=enabled,
+                                       min_severity=min_severity, timeout_seconds=timeout)
+
+    def run_new_scan(self, level='basic'):
+        scan = Scan.objects.create(project=self.project, level=level)
+        run_scan.run(scan.pk)
+        scan.refresh_from_db()
+        return scan
+
+    def assertWorkspaceGone(self, scan):
+        self.assertFalse(workspace_path(scan.pk).exists())
+
+
+class RunScanWiringTests(ScanEnvMixin, TestCase):
+    def setUp(self):
+        self.setup_env()
+
+    def test_happy_path_basic(self):
+        self.make_rule()
+        scan = self.run_new_scan()
+        self.assertEqual((scan.status, scan.error), ('completed', ''))
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 4)
+        self.assertEqual(sorted(Finding.objects.filter(scan=scan).values_list('severity', flat=True)),
+                         ['high', 'high', 'medium', 'medium'])
+        entry = scan.tool_runs['tools']['semgrep']
+        self.assertEqual({k: entry[k] for k in ('status', 'saved', 'dropped_by_cap',
+                                                'filtered_by_min_severity', 'level', 'min_severity', 'timeout')},
+                         {'status': 'completed', 'saved': 4, 'dropped_by_cap': 0,
+                          'filtered_by_min_severity': 2, 'level': 'basic', 'min_severity': 'medium',
+                          'timeout': 300})
+        self.assertEqual(len(entry['parse_errors']), 3)
+        self.assertIn('ignored', scan.tool_runs['coverage'])
+        self.assertTrue(scan.tool_runs['notes'])
+        self.assertWorkspaceGone(scan)
+        self.assertTrue(Report.objects.filter(scan=scan).exists())
+
+    def test_malicious_zip_fails_the_scan(self):
+        make_zip(Path(settings.MEDIA_ROOT) / 'projects' / 'demo.zip', {'../evil.py': b'x'})
+        self.make_rule()
+        scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'failed')
+        self.assertIn('SD-ZIP-PATH', scan.error)
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 0)
+        self.assertWorkspaceGone(scan)
+
+    def test_no_enabled_rule_fails(self):
+        scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'failed')
+        self.assertEqual(scan.error, 'No scan rule is enabled for this level.')
+        self.make_rule(enabled=False)
+        scan = self.run_new_scan()
+        self.assertEqual(scan.error, 'No scan rule is enabled for this level.')
+
+    def test_missing_zip_file_fails(self):
+        (Path(settings.MEDIA_ROOT) / 'projects' / 'demo.zip').unlink()
+        self.make_rule()
+        scan = self.run_new_scan()
+        self.assertEqual((scan.status, scan.error), ('failed', 'The uploaded ZIP file is missing.'))
+
+    def test_tool_failure_fails_the_scan(self):
+        self.make_rule()
+        failed = ToolRunResult(ok=False, error_code='SD-TOOL-TIMEOUT',
+                               error_message='Scan failed (SD-TOOL-TIMEOUT). The scan took too long.')
+        with patch('main_app.tasks.run_tool', return_value=failed):
+            scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'failed')
+        self.assertEqual(scan.error, failed.error_message)
+        self.assertEqual(scan.error.count('Scan failed'), 1)
+        self.assertEqual(scan.error.count('SD-TOOL-TIMEOUT'), 1)
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 0)
+        self.assertEqual(scan.tool_runs['tools']['semgrep']['status'], 'failed')
+        self.assertEqual(scan.tool_runs['tools']['semgrep']['error_code'], 'SD-TOOL-TIMEOUT')
+        self.assertWorkspaceGone(scan)
+
+    def test_parser_tool_error_has_the_code_once(self):
+        self.make_rule()
+        def bad_parser(path):
+            raise ToolError('SD-TOOL-OUTPUT-JSON', 'The tool result is not valid JSON.')
+        with patch.dict(tasks.PARSERS, {'semgrep': bad_parser}):
+            scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'failed')
+        self.assertEqual(scan.error.count('Scan failed'), 1)
+        self.assertEqual(scan.error.count('SD-TOOL-OUTPUT-JSON'), 1)
+        self.assertIn('not valid JSON', scan.error)
+        self.assertEqual(scan.tool_runs['tools']['semgrep']['error_code'], 'SD-TOOL-OUTPUT-JSON')
+        self.assertWorkspaceGone(scan)
+
+    def test_fake_runner_refused_when_debug_is_off(self):
+        self.make_rule()
+        with override_settings(DEBUG=False):
+            scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'failed')
+        self.assertIn('SD-TOOL-CONFIG', scan.error)
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 0)
+
+    def test_level_selection(self):
+        self.make_rule(level='basic')
+        self.make_rule(level='advanced', min_severity='info')
+        self.make_rule(tool='trivy', level='advanced', enabled=False)
+        calls = []
+
+        def spy(rule, workdir):
+            calls.append((rule.tool, rule.level))
+            return tool_runner.run_tool(rule, workdir)
+
+        with patch('main_app.tasks.run_tool', side_effect=spy):
+            self.run_new_scan('basic')
+            self.assertEqual(calls, [('semgrep', 'basic')])
+            calls.clear()
+            scan = self.run_new_scan('advanced')
+        self.assertEqual(calls, [('semgrep', 'advanced')])
+        self.assertEqual(set(scan.tool_runs['tools']), {'semgrep'})
+
+    def test_enabled_tool_without_runner_is_skipped_and_scan_fails_if_alone(self):
+        self.make_rule(tool='trivy', level='advanced', min_severity='info')
+        scan = self.run_new_scan('advanced')
+        self.assertEqual(scan.status, 'failed')
+        self.assertEqual(scan.error, 'No scan tool is available for this level.')
+        self.assertEqual(scan.tool_runs['tools']['trivy']['status'], 'skipped: no runner yet')
+        self.assertWorkspaceGone(scan)
+
+    def test_completed_scan_keeps_the_skipped_entry(self):
+        self.make_rule()
+        self.make_rule(tool='trufflehog')
+        scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'completed')
+        self.assertEqual(scan.tool_runs['tools']['semgrep']['status'], 'completed')
+        self.assertEqual(scan.tool_runs['tools']['trufflehog']['status'], 'skipped: no runner yet')
+
+    def test_rerun_after_a_crash_does_not_duplicate_findings(self):
+        self.make_rule()
+        scan = self.run_new_scan()
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 4)
+        Scan.objects.filter(pk=scan.pk).update(status='running')
+        run_scan.run(scan.pk)
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 4)
+
+    def test_unexpected_exception_gives_generic_error_and_cleans_up(self):
+        self.make_rule()
+        with patch('main_app.tasks.run_tool', side_effect=RuntimeError('secret /srv/x')), \
+                self.assertLogs('main_app.tasks', 'ERROR'):
+            scan = self.run_new_scan()
+        self.assertEqual((scan.status, scan.error), ('failed', tasks.GENERIC_ERROR))
+        self.assertNotIn('secret', scan.error)
+        self.assertWorkspaceGone(scan)
+
+    def test_soft_time_limit_fails_and_cleans_up(self):
+        self.make_rule()
+        with patch('main_app.tasks.run_tool', side_effect=SoftTimeLimitExceeded()):
+            scan = self.run_new_scan()
+        self.assertEqual((scan.status, scan.error), ('failed', 'Scan timed out.'))
+        self.assertWorkspaceGone(scan)
+
+    def test_min_severity_filtering_is_counted(self):
+        for level, minimum, saved, filtered in (('basic', 'medium', 4, 2), ('advanced', 'info', 6, 0)):
+            self.make_rule(level=level, min_severity=minimum)
+            entry = self.run_new_scan(level).tool_runs['tools']['semgrep']
+            self.assertEqual((entry['saved'], entry['filtered_by_min_severity']), (saved, filtered))
+        ScanRule.objects.filter(level='basic').update(min_severity='high')
+        scan = self.run_new_scan('basic')
+        entry = scan.tool_runs['tools']['semgrep']
+        self.assertEqual((entry['saved'], entry['filtered_by_min_severity']), (2, 4))
+        self.assertEqual(set(Finding.objects.filter(scan=scan).values_list('severity', flat=True)), {'high'})
+
+    def test_unknown_min_severity_keeps_everything(self):
+        self.make_rule(min_severity='bogus')
+        scan = self.run_new_scan()
+        entry = scan.tool_runs['tools']['semgrep']
+        self.assertEqual((entry['saved'], entry['filtered_by_min_severity']), (6, 0))
+
+    def test_cleanup_failure_does_not_hide_the_real_error(self):
+        make_zip(Path(settings.MEDIA_ROOT) / 'projects' / 'demo.zip', {'../evil.py': b'x'})
+        self.make_rule()
+        with patch('main_app.tasks.cleanup_workspace', side_effect=OSError('disk')), \
+                self.assertLogs('main_app.tasks', 'ERROR'):
+            scan = self.run_new_scan()
+        self.assertEqual(scan.status, 'failed')
+        self.assertIn('SD-ZIP-PATH', scan.error)
+
+
+class SeedScanRulesTests(TestCase):
+    def seed(self):
+        call_command('seed_scan_rules', stdout=io.StringIO())
+
+    def test_creates_the_rules_and_is_idempotent(self):
+        self.seed()
+        self.seed()
+        self.assertEqual(ScanRule.objects.count(), 6)
+        basic = ScanRule.objects.get(tool='semgrep', level='basic')
+        advanced = ScanRule.objects.get(tool='semgrep', level='advanced')
+        self.assertEqual((basic.enabled, basic.min_severity, basic.timeout_seconds), (True, 'medium', 300))
+        self.assertEqual((advanced.enabled, advanced.min_severity), (True, 'info'))
+        self.assertEqual(set(ScanRule.objects.filter(enabled=True).values_list('tool', flat=True)), {'semgrep'})
+        self.assertEqual(set(ScanRule.objects.values_list('tool', flat=True)),
+                         {'semgrep', 'trufflehog', 'trivy', 'clamav'})
