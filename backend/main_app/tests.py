@@ -1922,3 +1922,89 @@ class SeedScanRulesTests(TestCase):
         self.assertEqual(set(ScanRule.objects.filter(enabled=True).values_list('tool', flat=True)), {'semgrep'})
         self.assertEqual(set(ScanRule.objects.values_list('tool', flat=True)),
                          {'semgrep', 'trufflehog', 'trivy', 'clamav'})
+
+
+class PdfMarkdownTests(TestCase):
+    SAMPLE = (
+        "### Overview\n\n"
+        "The scan found **2 issues** in `app.py`.\n\n"
+        "* **High:** hardcoded secret\n"
+        "    * nested point\n"
+        "        * deeper point\n"
+        "- dash bullet\n"
+        "1. first step\n"
+        "2. second step\n\n"
+        "---\n"
+        "#### Next steps\n"
+    )
+
+    def setUp(self):
+        from reportlab.lib.styles import getSampleStyleSheet
+        self.styles = getSampleStyleSheet()
+        owner = User.objects.create_user("pdf-md-owner")
+        project = Project.objects.create(owner=owner, name="PDF markdown", description="")
+        self.scan = Scan.objects.create(project=project)
+
+    def texts(self, text):
+        from .reports import markdown_to_flowables
+        flowables = markdown_to_flowables(text, self.styles)
+        return [f.getPlainText() for f in flowables if hasattr(f, "getPlainText")]
+
+    def build(self, summary, explanation=""):
+        from .reports import build_report_pdf
+        self.scan.ai_summary = summary
+        self.scan.save()
+        Finding.objects.create(
+            scan=self.scan, tool="sample", title="Example", severity="high",
+            description="d", ai_explanation=explanation,
+        )
+        return build_report_pdf(self.scan).read()
+
+    def test_sample_has_no_markdown_marks(self):
+        texts = self.texts(self.SAMPLE)
+        joined = "\n".join(texts)
+        self.assertNotIn("###", joined)
+        self.assertNotIn("**", joined)
+        self.assertFalse(any(t.startswith("* ") for t in texts))
+        self.assertIn("2 issues", joined)
+        self.assertIn("app.py", joined)
+
+    def test_sample_builds_pdf(self):
+        self.assertTrue(self.build(self.SAMPLE, self.SAMPLE).startswith(b"%PDF-"))
+
+    def test_hostile_input_does_not_crash(self):
+        cases = [
+            "<b>x</b>", "<script>alert(1)</script>", "<para>", "<img src=x>",
+            "<font color=red>x</font>", "unbalanced ** bold", "a" * 5000,
+            "a" * 5000 + " " + "b" * 5000, " " * 500 + "* deep bullet",
+            "# <b>head", "1. <img src=x>", "", "   \n  \n", "`", "**",
+        ]
+        for case in cases:
+            with self.subTest(case=case[:30]):
+                self.texts(case)
+                self.assertTrue(self.build(case, case).startswith(b"%PDF-"))
+                self.scan.findings.all().delete()
+
+    def test_tags_stay_literal_text(self):
+        for tag in ("<b>x</b>", "<para>", "<img src=x>"):
+            with self.subTest(tag=tag):
+                self.assertIn(tag, "\n".join(self.texts(tag)))
+
+    def test_unbalanced_bold_stays_literal(self):
+        self.assertEqual(self.texts("a ** b"), ["a ** b"])
+
+    def test_long_word_and_deep_indent(self):
+        self.assertEqual(self.texts("a" * 5000), ["a" * 5000])
+        self.assertEqual(self.texts(" " * 500 + "* item"), ["item"])
+
+    def test_fallback_for_every_paragraph_type(self):
+        text = "# Head\n* bullet\n1. numbered\nplain"
+        with patch("main_app.reports.inline", return_value="<b>broken"):
+            texts = self.texts(text)
+        self.assertEqual(texts, ["Head", "bullet", "numbered", "plain"])
+
+    def test_no_ai_explanation_section_when_empty(self):
+        from .reports import Paragraph
+        with patch("main_app.reports.Paragraph", wraps=Paragraph) as paragraph:
+            self.build("Summary", "")
+        self.assertNotIn("AI explanation", [c.args[0] for c in paragraph.call_args_list])
