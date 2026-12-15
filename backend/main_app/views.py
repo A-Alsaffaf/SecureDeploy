@@ -41,7 +41,7 @@ from .serializers import (
 )
 from .models import Finding, Report, Scan, ScanRule, Feedback, Project, User
 from .tasks import run_scan
-from rest_framework.parsers import MultiPartParser, FormParser
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
 
 
@@ -219,6 +219,15 @@ class ProjectListCreateView(generics.ListCreateAPIView):
     
 
 
+class ProjectDetailView(generics.RetrieveUpdateDestroyAPIView):
+    serializer_class = ProjectSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get_queryset(self):
+        return Project.objects.filter(owner=self.request.user)
+
+
 class ScanListCreateView(generics.ListCreateAPIView):
     """GET /api/scans/ lists your scans (?project=<id> for one project's history).
     POST /api/scans/ creates a scan and queues run_scan."""
@@ -388,6 +397,14 @@ class FeedbackCreateView(generics.CreateAPIView):
 
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)
+
+
+class MyFeedbackListView(generics.ListAPIView):
+    serializer_class = FeedbackSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return Feedback.objects.filter(user=self.request.user).order_by('-created_at', '-id')
 
 
 # List Feedback - Admin Only

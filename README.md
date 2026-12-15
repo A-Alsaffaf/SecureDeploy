@@ -179,11 +179,11 @@ All API routes are mounted under `/api/`. Routes marked **Implemented** exist in
 
 | Method | Route | Description | Access | Status |
 | --- | --- | --- | --- | --- |
-| GET | `/api/projects/` | List my projects | User | Planned |
-| POST | `/api/projects/` | Create a project with a ZIP upload | User | Planned |
-| GET | `/api/projects/:id/` | Project details and its scans | Owner | Planned |
-| PUT | `/api/projects/:id/` | Update name or description | Owner | Planned |
-| DELETE | `/api/projects/:id/` | Delete a project | Owner | Planned |
+| GET | `/api/projects/` | List my projects | User | Implemented |
+| POST | `/api/projects/` | Create a project with an archive upload | User | Implemented |
+| GET | `/api/projects/:id/` | Retrieve project details | Owner | Implemented |
+| PUT/PATCH | `/api/projects/:id/` | Update project fields or replace the archive | Owner | Implemented |
+| DELETE | `/api/projects/:id/` | Delete a project | Owner | Implemented |
 
 ### Scans
 
@@ -210,15 +210,16 @@ Each scan has at most one report (`reports.scan_id` is unique).
 | --- | --- | --- | --- | --- |
 | GET | `/api/findings/:id/` | Finding details | Owner | Implemented |
 | PUT | `/api/findings/:id/` | Update status (`open`, `fixed`, `false_positive`, `accepted_risk`). Only `status` is writable. | Owner | Implemented |
-| POST | `/api/findings/:id/explain/` | Generate an AI-assisted explanation | Owner | Planned |
+| POST | `/api/findings/:id/explain/` | Generate or retrieve a saved AI-assisted explanation | Owner | Implemented |
 
 ### Feedback
 
 | Method | Route | Description | Access | Status |
 | --- | --- | --- | --- | --- |
-| POST | `/api/feedback/` | Submit a rating, issue, or proposal | User | Planned |
-| GET | `/api/feedback/` | List all feedback | Admin | Planned |
-| PUT | `/api/feedback/:id/` | Set `admin_status`. Only `admin_status` is writable. | Admin | Planned |
+| POST | `/api/feedback/submit/` | Submit a rating, issue, or proposal | User | Implemented |
+| GET | `/api/feedback/mine/` | List my own feedback and review status | User | Implemented |
+| GET | `/api/feedback/` | List all feedback | Admin | Implemented |
+| PUT | `/api/feedback/:id/` | Set `admin_status`. Only `admin_status` is writable. | Admin | Implemented |
 
 ### Scan Rules
 
@@ -237,7 +238,7 @@ Each scan has at most one report (`reports.scan_id` is unique).
 | `/signup` | Sign up | Guests only | Implemented |
 | `/login` | Log in | Guests only | Implemented |
 | `/dashboard` | Dashboard | Signed-in users | Implemented |
-| `/projects/:id` | Project and scan history | Signed-in users | Planned |
+| `/projects/:id` | Project details, scan history, and score trend | Signed-in users | Implemented |
 | `/scans/:id` | Scan progress and findings | Signed-in users | Planned |
 | `/feedback` | Submit feedback | Signed-in users | Planned |
 | `/admin/feedback` | Review feedback | Admin | Planned |

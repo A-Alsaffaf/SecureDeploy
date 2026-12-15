@@ -1,6 +1,6 @@
 // DRF returns validation errors as {field: ["message", ...]} — this shows them,
 // like {{ form.errors }} did in the templates.
-export default function ErrorList({ errors }) {
+function ErrorList({ errors }) {
   if (!errors) return null
   if (typeof errors === 'string') return <p className="error">{errors}</p>
   return (
@@ -14,3 +14,5 @@ export default function ErrorList({ errors }) {
     </ul>
   )
 }
+
+export default ErrorList
