@@ -4,7 +4,7 @@ Routes are defined in `src/App.jsx`, shared components live in `src/components`,
 
 `App.jsx` owns the current user and passes it to the navigation and route guards. Sign-in pages receive `setUser` so successful authentication updates the app. `services/api.js` provides the shared Axios client and token refresh; `services/authService.js` exports sign-in, registration, Google sign-in, session restoration, and logout functions.
 
-Landing, Login, Signup, Dashboard, Projects list, Create/Edit project, Project detail, Finding detail, Submit feedback, My feedback, and Staff feedback review have functionality. Other pages are placeholders for their owners to implement in separate issues. Styling is deferred.
+Landing, Login, Signup, Dashboard, Projects list, Create/Edit project, Project detail, Finding detail, Submit feedback, My feedback, Staff feedback review, and Help chatbot have functionality. Other pages are placeholders for their owners to implement in separate issues. Styling is deferred.
 
 ## Page routes
 
@@ -102,6 +102,16 @@ Page 18 at `/admin/feedback` lists all feedback through the existing staff-only 
 Each item has a review form for `new`, `reviewed`, or `resolved`. Saving sends only `{ admin_status }` using `PUT /api/feedback/<id>/`, then updates the displayed status from the API response. Progress, confirmation, and item-level validation/errors are shown. The page includes loading, empty, and fetch error/retry states.
 
 `StaffRoute` continues to restrict the page to staff; the existing backend separately requires `IsAdminUser` for both APIs. The personal feedback history endpoint remains owner-only. No backend implementation changes or styling were added for page 18.
+
+## Help chatbot
+
+Page 13 at `/help` uses `services/helpService.js` and `POST /api/ai/faq/`. Requests contain a 1-1,000 character question and up to four recent successful exchanges through the shared authenticated API client. Each previous answer is limited to 4,000 characters. Token refresh also applies to expired sessions.
+
+The existing FAQ backend reuses the shared AI client and SecureDeploy-only product prompt. Signed-in requests are throttled at 10 per minute per user and return 429 when exceeded. The endpoint also supports guests for separate public FAQ use, but the Help page remains protected. No duplicate endpoint or throttle was introduced.
+
+Question/answer pairs exist only in page state and are cleared on navigation or with Clear chat. A short recent conversation is sent with each question so follow-ups such as "yes" refer to the preceding offer. The backend validates this context, treats it as untrusted, and does not store it. User messages appear immediately with a Thinking indicator until the answer arrives. Question text is restored after errors for retry. Loading, validation, throttling, assistant-unavailable, and network errors are displayed; the Help page does not retry automatically. Questions and answers render as escaped text. Provider credentials stay in the backend.
+
+Backend tests cover question validation, bounded follow-up context, stateless requests, shared AI failure handling, and the per-user 429 limit. No frontend test setup, dependencies, or styling were added for page 13.
 
 ## Security practices applied
 
