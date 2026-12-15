@@ -399,6 +399,14 @@ class FeedbackCreateView(generics.CreateAPIView):
         serializer.save(user=self.request.user)
 
 
+class MyFeedbackListView(generics.ListAPIView):
+    serializer_class = FeedbackSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return Feedback.objects.filter(user=self.request.user).order_by('-created_at', '-id')
+
+
 # List Feedback - Admin Only
 class FeedbackListView(generics.ListAPIView):
 

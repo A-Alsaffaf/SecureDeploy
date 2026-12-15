@@ -216,9 +216,10 @@ Each scan has at most one report (`reports.scan_id` is unique).
 
 | Method | Route | Description | Access | Status |
 | --- | --- | --- | --- | --- |
-| POST | `/api/feedback/` | Submit a rating, issue, or proposal | User | Planned |
-| GET | `/api/feedback/` | List all feedback | Admin | Planned |
-| PUT | `/api/feedback/:id/` | Set `admin_status`. Only `admin_status` is writable. | Admin | Planned |
+| POST | `/api/feedback/submit/` | Submit a rating, issue, or proposal | User | Implemented |
+| GET | `/api/feedback/mine/` | List my own feedback and review status | User | Implemented |
+| GET | `/api/feedback/` | List all feedback | Admin | Implemented |
+| PUT | `/api/feedback/:id/` | Set `admin_status`. Only `admin_status` is writable. | Admin | Implemented |
 
 ### Scan Rules
 

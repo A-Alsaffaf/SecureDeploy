@@ -4,7 +4,7 @@ Routes are defined in `src/App.jsx`, shared components live in `src/components`,
 
 `App.jsx` owns the current user and passes it to the navigation and route guards. Sign-in pages receive `setUser` so successful authentication updates the app. `services/api.js` provides the shared Axios client and token refresh; `services/authService.js` exports sign-in, registration, Google sign-in, session restoration, and logout functions.
 
-Landing, Login, Signup, Dashboard, Projects list, Create/Edit project, Project detail, and Finding detail have functionality. Other pages are placeholders for their owners to implement in separate issues. Styling is deferred.
+Landing, Login, Signup, Dashboard, Projects list, Create/Edit project, Project detail, Finding detail, Submit feedback, and My feedback have functionality. Other pages are placeholders for their owners to implement in separate issues. Styling is deferred.
 
 ## Page routes
 
@@ -86,6 +86,14 @@ The four status values are `open`, `fixed`, `false_positive`, and `accepted_risk
 Saved `ai_explanation` is displayed on load. When none exists, Explain this finding calls `POST /api/findings/<id>/explain/` with an empty JSON object and displays its `answer`. The existing backend saves that explanation and enforces ownership, throttling, and provider access. The frontend makes no automatic AI request and exposes no provider key. Explanations render as escaped text, with paragraphs separated by blank lines.
 
 Loading, missing-finding, validation, rate-limit, and assistant-unavailable errors are displayed. Finding ownership remains enforced by the existing backend, including for staff. No backend changes or dependencies were added for page 10.
+
+## User feedback
+
+Page 11 (`/feedback`) submits through `services/feedbackService.js` to the existing `POST /api/feedback/submit/` endpoint. Rating feedback requires 1-5 stars and allows an optional message. Issues and proposals require a nonblank message and omit stars. Users can optionally select one of their own scans; general feedback sends `scan: null`. The backend validates the submission and sets the user and initial review status.
+
+Successful submission opens page 12 (`/feedback/mine`). This page uses the new authenticated `GET /api/feedback/mine/` endpoint to show only the current user's feedback, newest first, including type, stars/message, related scan, review status, and date. Staff using this personal endpoint also see only their own feedback. Staff review APIs remain separate.
+
+The form displays API validation errors. Scan loading failures still allow general feedback. History has loading, empty, and error/retry states. Backend coverage is in `backend/main_app/test_feedback.py`; no frontend test setup or styling was added.
 
 ## Security practices applied
 
