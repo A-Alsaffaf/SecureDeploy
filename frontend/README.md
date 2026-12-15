@@ -4,7 +4,7 @@ Routes are defined in `src/App.jsx`, shared components live in `src/components`,
 
 `App.jsx` owns the current user and passes it to the navigation and route guards. Sign-in pages receive `setUser` so successful authentication updates the app. `services/api.js` provides the shared Axios client and token refresh; `services/authService.js` exports sign-in, registration, Google sign-in, session restoration, and logout functions.
 
-Landing, Login, Signup, Dashboard, Projects list, Create/Edit project, Project detail, Finding detail, Submit feedback, and My feedback have functionality. Other pages are placeholders for their owners to implement in separate issues. Styling is deferred.
+Landing, Login, Signup, Dashboard, Projects list, Create/Edit project, Project detail, Finding detail, Submit feedback, My feedback, and Staff feedback review have functionality. Other pages are placeholders for their owners to implement in separate issues. Styling is deferred.
 
 ## Page routes
 
@@ -94,6 +94,14 @@ Page 11 (`/feedback`) submits through `services/feedbackService.js` to the exist
 Successful submission opens page 12 (`/feedback/mine`). This page uses the new authenticated `GET /api/feedback/mine/` endpoint to show only the current user's feedback, newest first, including type, stars/message, related scan, review status, and date. Staff using this personal endpoint also see only their own feedback. Staff review APIs remain separate.
 
 The form displays API validation errors. Scan loading failures still allow general feedback. History has loading, empty, and error/retry states. Backend coverage is in `backend/main_app/test_feedback.py`; no frontend test setup or styling was added.
+
+## Staff feedback review
+
+Page 18 at `/admin/feedback` lists all feedback through the existing staff-only `GET /api/feedback/` endpoint. `components/feedback/FeedbackReviewItem.jsx` shows each submission's user ID, type, rating/message, optional scan ID, date, and current review status.
+
+Each item has a review form for `new`, `reviewed`, or `resolved`. Saving sends only `{ admin_status }` using `PUT /api/feedback/<id>/`, then updates the displayed status from the API response. Progress, confirmation, and item-level validation/errors are shown. The page includes loading, empty, and fetch error/retry states.
+
+`StaffRoute` continues to restrict the page to staff; the existing backend separately requires `IsAdminUser` for both APIs. The personal feedback history endpoint remains owner-only. No backend implementation changes or styling were added for page 18.
 
 ## Security practices applied
 

@@ -10,4 +10,14 @@ async function getMyFeedback() {
   return response.data
 }
 
-export { submitFeedback, getMyFeedback }
+async function getAllFeedback() {
+  const response = await api.get('/feedback/')
+  return response.data
+}
+
+async function updateFeedbackStatus(feedbackId, formData) {
+  const response = await api.put(`/feedback/${feedbackId}/`, formData)
+  return response.data
+}
+
+export { submitFeedback, getMyFeedback, getAllFeedback, updateFeedbackStatus }
