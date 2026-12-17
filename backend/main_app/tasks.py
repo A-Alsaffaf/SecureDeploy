@@ -12,6 +12,7 @@ from .finding_store import SEVERITY_ORDER, save_findings
 from .models import Finding, Scan, ScanRule
 from .reports import get_or_create_scan_report
 from .scan_ai import summarize_scan
+from .scoring import compute_score, count_by_severity
 from .parsers import parse_semgrep
 from .tool_runner import ToolError, remove_tool_containers, run_tool
 from .workspace import UnsafeArchiveError, cleanup_workspace, extract_project_zip, workspace_path
@@ -209,7 +210,6 @@ def run_scan(scan_id):
 
     tool_runs = {"tools": {}}
     try:
-        # Score (#32) goes here later.
         final_status, summary = _scan_project(scan, tool_runs)
 
         with transaction.atomic():
@@ -219,9 +219,10 @@ def run_scan(scan_id):
 
             scan.status = final_status
             scan.error = summary
+            scan.score = compute_score(count_by_severity(scan))
             scan.tool_runs = tool_runs
             scan.finished_at = timezone.now()
-            scan.save(update_fields=["status", "error", "tool_runs", "finished_at"])
+            scan.save(update_fields=["status", "error", "score", "tool_runs", "finished_at"])
     except ScanFailed as exc:
         error = str(exc)
         logger.warning("run_scan: scan %s failed: %s", scan_id, error)
