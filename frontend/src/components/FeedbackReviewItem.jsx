@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { updateFeedbackStatus } from '../../services/feedbackService'
-import ErrorList from '../ErrorList'
+import { updateFeedbackStatus } from '../services/FeedbackServices'
+import ErrorList from './ErrorList'
 
 function FeedbackReviewItem({ feedback }) {
   const [formData, setFormData] = useState({ admin_status: feedback.admin_status })
@@ -45,13 +45,14 @@ function FeedbackReviewItem({ feedback }) {
       <ErrorList errors={errors} />
       {message && <p role="status">{message}</p>}
       <form onSubmit={handleSubmit}>
-        <label>Review status
-          <select name="admin_status" value={formData.admin_status} onChange={handleChange} disabled={submitting}>
+        <div>
+          <label htmlFor={`feedback-status-${feedback.id}`}>Review status</label>
+          <select id={`feedback-status-${feedback.id}`} name="admin_status" value={formData.admin_status} onChange={handleChange} disabled={submitting}>
             <option value="new">New</option>
             <option value="reviewed">Reviewed</option>
             <option value="resolved">Resolved</option>
           </select>
-        </label>
+        </div>
         <button type="submit" disabled={submitting || formData.admin_status === savedStatus}>{submitting ? 'Saving...' : 'Save status'}</button>
       </form>
     </li>

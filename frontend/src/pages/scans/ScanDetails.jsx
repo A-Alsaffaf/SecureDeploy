@@ -1,4 +1,4 @@
-function ScanDetailPage() {
+function ScanDetails() {
   return (
     <section>
       <h1>Scan progress and findings</h1>
@@ -7,4 +7,4 @@ function ScanDetailPage() {
   )
 }
 
-export default ScanDetailPage
+export default ScanDetails

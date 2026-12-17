@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
-import { getMyFeedback } from '../../services/feedbackService'
+import { Link, useLocation } from 'react-router'
+import { fetchMyFeedback } from '../../services/FeedbackServices'
 import ErrorList from '../../components/ErrorList'
 
-function MyFeedbackPage() {
+function MyFeedback() {
   const location = useLocation()
   const [feedback, setFeedback] = useState([])
   const [loading, setLoading] = useState(true)
@@ -14,9 +14,9 @@ function MyFeedbackPage() {
     let active = true
     setLoading(true)
     setErrors(null)
-    async function loadFeedback() {
+    async function getFeedback() {
       try {
-        const data = await getMyFeedback()
+        const data = await fetchMyFeedback()
         if (active) setFeedback(data)
       } catch (error) {
         if (active) setErrors(error.response?.data || 'Unable to load your feedback. Please try again.')
@@ -24,8 +24,10 @@ function MyFeedbackPage() {
         if (active) setLoading(false)
       }
     }
-    loadFeedback()
-    return () => { active = false }
+    getFeedback()
+    return () => {
+      active = false
+    }
   }, [reload])
 
   return (
@@ -58,4 +60,4 @@ function MyFeedbackPage() {
   )
 }
 
-export default MyFeedbackPage
+export default MyFeedback

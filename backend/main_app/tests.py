@@ -12,6 +12,7 @@ User = get_user_model()
 
 from django.contrib.auth import get_user_model
 from celery.exceptions import SoftTimeLimitExceeded
+from celery.signals import worker_ready
 from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase, override_settings
 
@@ -34,6 +35,7 @@ import requests
 from django.conf import settings
 from docker.errors import APIError, DockerException, ImageNotFound
 from .finding_store import save_findings
+from .scoring import compute_score
 from .parsers import parse_semgrep, parse_trivy
 from .tool_runner import (
     ToolError,
@@ -2254,7 +2256,7 @@ class RunScanWiringTests(ScanEnvMixin, TestCase):
         scan = self.run_new_scan()
         self.assertEqual((scan.status, scan.error), ('failed', 'The uploaded ZIP file is missing.'))
 
-    def test_tool_failure_fails_the_scan(self):
+    def test_the_only_tool_timing_out_fails_the_scan(self):
         self.make_rule()
         failed = ToolRunResult(ok=False, error_code='SD-TOOL-TIMEOUT',
                                error_message='Scan failed (SD-TOOL-TIMEOUT). The scan took too long.')
@@ -2265,8 +2267,9 @@ class RunScanWiringTests(ScanEnvMixin, TestCase):
         self.assertEqual(scan.error.count('Scan failed'), 1)
         self.assertEqual(scan.error.count('SD-TOOL-TIMEOUT'), 1)
         self.assertEqual(Finding.objects.filter(scan=scan).count(), 0)
-        self.assertEqual(scan.tool_runs['tools']['semgrep']['status'], 'failed')
-        self.assertEqual(scan.tool_runs['tools']['semgrep']['error_code'], 'SD-TOOL-TIMEOUT')
+        entry = scan.tool_runs['tools']['semgrep']
+        self.assertEqual((entry['status'], entry['error_code'], entry['message']),
+                         ('timed_out', 'SD-TOOL-TIMEOUT', 'The scan took too long.'))
         self.assertWorkspaceGone(scan)
 
     def test_parser_tool_error_has_the_code_once(self):
@@ -2292,9 +2295,11 @@ class RunScanWiringTests(ScanEnvMixin, TestCase):
                     patch.dict(tasks.PARSERS, {'semgrep': lambda path, e=errors: ([], e)}):
                 scan = self.run_new_scan()
             entry = scan.tool_runs['tools']['semgrep']
-            self.assertEqual(entry['status'], 'completed')   # the status label is #29
+            self.assertEqual(entry['status'], 'completed')
             self.assertEqual(entry.get('incomplete', False), incomplete)
             self.assertEqual(entry['parse_errors'], errors)
+            self.assertEqual(scan.status, 'partial' if incomplete else 'completed')
+            self.assertEqual(scan.error, 'Partial scan: semgrep incomplete.' if incomplete else '')
 
     def test_fake_runner_refused_when_debug_is_off(self):
         self.make_rule()
@@ -2327,16 +2332,18 @@ class RunScanWiringTests(ScanEnvMixin, TestCase):
         scan = self.run_new_scan('advanced')
         self.assertEqual(scan.status, 'failed')
         self.assertEqual(scan.error, 'No scan tool is available for this level.')
-        self.assertEqual(scan.tool_runs['tools']['nuclei']['status'], 'skipped: no runner yet')
+        entry = scan.tool_runs['tools']['nuclei']
+        self.assertEqual((entry['status'], entry['reason']), ('skipped', 'no parser yet'))
         self.assertWorkspaceGone(scan)
 
     def test_completed_scan_keeps_the_skipped_entry(self):
         self.make_rule()
         self.make_rule(tool='trufflehog')
         scan = self.run_new_scan()
-        self.assertEqual(scan.status, 'completed')
+        self.assertEqual((scan.status, scan.error), ('completed', ''))
         self.assertEqual(scan.tool_runs['tools']['semgrep']['status'], 'completed')
-        self.assertEqual(scan.tool_runs['tools']['trufflehog']['status'], 'skipped: no runner yet')
+        entry = scan.tool_runs['tools']['trufflehog']
+        self.assertEqual((entry['status'], entry['reason']), ('skipped', 'no parser yet'))
 
     def test_rerun_after_a_crash_does_not_duplicate_findings(self):
         self.make_rule()
@@ -2387,6 +2394,199 @@ class RunScanWiringTests(ScanEnvMixin, TestCase):
             scan = self.run_new_scan()
         self.assertEqual(scan.status, 'failed')
         self.assertIn('SD-ZIP-PATH', scan.error)
+
+
+EXIT_FAILED = ToolRunResult(ok=False, error_code='SD-TOOL-EXIT', error_message=(
+    'Scan failed (SD-TOOL-EXIT). The scan tool stopped with an error (exit code 2).'))
+TIMED_OUT = ToolRunResult(ok=False, error_code='SD-TOOL-TIMEOUT', error_message=(
+    'Scan failed (SD-TOOL-TIMEOUT). The scan took longer than 60 seconds and was stopped.'))
+
+
+class ScanFailureTests(ScanEnvMixin, TestCase):
+    """Semgrep runs the fake runner unless outcomes names it; other tools get the given outcome."""
+
+    def setUp(self):
+        self.setup_env()
+
+    def scan_with(self, outcomes, scan=None):
+        for tool in {'semgrep', *outcomes}:
+            self.make_rule(tool=tool)
+
+        def fake_run(rule, workdir):
+            outcome = outcomes.get(rule.tool)
+            if outcome is None:
+                return tool_runner.run_tool(rule, workdir)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        stubs = {tool: (lambda path: ([], [])) for tool in outcomes if tool != 'semgrep'}
+        with patch('main_app.tasks.run_tool', side_effect=fake_run), patch.dict(tasks.PARSERS, stubs):
+            if scan is None:
+                return self.run_new_scan()
+            run_scan.run(scan.pk)
+        scan.refresh_from_db()
+        return scan
+
+    def test_one_tool_failing_gives_partial_and_keeps_the_other_findings(self):
+        scan = self.scan_with({'trivy': EXIT_FAILED})
+        self.assertEqual((scan.status, scan.error), ('partial', 'Partial scan: trivy failed (SD-TOOL-EXIT).'))
+        self.assertEqual(Finding.objects.filter(scan=scan, tool='semgrep').count(), 4)
+        entry = scan.tool_runs['tools']['trivy']
+        self.assertEqual((entry['status'], entry['error_code'], entry['message']),
+                         ('failed', 'SD-TOOL-EXIT', 'The scan tool stopped with an error (exit code 2).'))
+        self.assertEqual(scan.tool_runs['tools']['semgrep']['status'], 'completed')
+        self.assertWorkspaceGone(scan)
+
+    def test_every_attempted_tool_failing_fails_the_scan(self):
+        self.make_rule(tool='clamav')   # no parser: skipped, so not attempted
+        scan = self.scan_with({'semgrep': EXIT_FAILED, 'trivy': TIMED_OUT})
+        self.assertEqual(scan.status, 'failed')
+        self.assertEqual(scan.error, EXIT_FAILED.error_message + ' Also: trivy timed out (SD-TOOL-TIMEOUT).')
+        tools = scan.tool_runs['tools']
+        self.assertEqual([tools[t]['status'] for t in ('clamav', 'semgrep', 'trivy')],
+                         ['skipped', 'failed', 'timed_out'])
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 0)
+        self.assertWorkspaceGone(scan)
+
+    def test_runner_timeout_is_timed_out_and_the_scan_partial(self):
+        scan = self.scan_with({'trivy': TIMED_OUT})
+        self.assertEqual((scan.status, scan.error),
+                         ('partial', 'Partial scan: trivy timed out (SD-TOOL-TIMEOUT).'))
+        self.assertEqual(scan.tool_runs['tools']['trivy']['status'], 'timed_out')
+
+    def test_time_limit_after_a_finished_tool_gives_partial_and_skips_the_rest(self):
+        scan = self.scan_with({'trivy': SoftTimeLimitExceeded(), 'trufflehog': EXIT_FAILED})
+        self.assertEqual((scan.status, scan.error),
+                         ('partial', 'Partial scan: trivy timed out (SD-TOOL-TIMEOUT).'))
+        tools = scan.tool_runs['tools']
+        self.assertEqual(tools['semgrep']['status'], 'completed')
+        self.assertEqual((tools['trivy']['status'], tools['trivy']['message']),
+                         ('timed_out', tasks.TIME_LIMIT_MESSAGE))
+        self.assertEqual((tools['trufflehog']['status'], tools['trufflehog']['reason']),
+                         ('skipped', 'scan time limit'))
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 4)
+        self.assertTrue(Report.objects.filter(scan=scan).exists())
+        self.assertWorkspaceGone(scan)
+
+    def test_time_limit_before_any_finished_tool_fails(self):
+        scan = self.scan_with({'clamav': SoftTimeLimitExceeded()})   # clamav runs before semgrep
+        self.assertEqual((scan.status, scan.error), ('failed', 'Scan timed out.'))
+        tools = scan.tool_runs['tools']
+        self.assertEqual(tools['clamav']['status'], 'timed_out')
+        self.assertEqual((tools['semgrep']['status'], tools['semgrep']['reason']), ('skipped', 'scan time limit'))
+        self.assertEqual(Finding.objects.filter(scan=scan).count(), 0)
+        self.assertWorkspaceGone(scan)
+
+    def test_partial_scan_gets_the_report_and_the_ai_summary(self):
+        with patch('main_app.tasks.generate_scan_summary.delay') as delay, \
+                self.captureOnCommitCallbacks(execute=True):
+            scan = self.scan_with({'trivy': EXIT_FAILED})
+        self.assertEqual(scan.status, 'partial')
+        self.assertTrue(Report.objects.filter(scan=scan).exists())
+        delay.assert_called_once_with(scan.pk)
+
+    def test_rerun_of_a_running_scan_starts_clean(self):
+        scan = Scan.objects.create(project=self.project, level='basic', status='running')
+        for tool in ('semgrep', 'trivy'):
+            Finding.objects.create(scan=scan, tool=tool, title='old', severity='high')
+        with patch('main_app.tasks.cleanup_workspace', wraps=cleanup_workspace) as cleanup:
+            scan = self.scan_with({'trivy': EXIT_FAILED}, scan=scan)
+        self.assertEqual(cleanup.call_count, 2)   # at the start of the re-run and at the end
+        self.assertEqual(scan.status, 'partial')
+        self.assertFalse(Finding.objects.filter(scan=scan, title='old').exists())
+        self.assertEqual(Finding.objects.filter(scan=scan, tool='semgrep').count(), 4)
+        self.assertWorkspaceGone(scan)
+
+    def test_a_queued_scan_is_not_cleaned_twice(self):
+        with patch('main_app.tasks.cleanup_workspace', wraps=cleanup_workspace) as cleanup:
+            self.scan_with({})
+        self.assertEqual(cleanup.call_count, 1)
+
+    def test_completed_scan_gets_a_score(self):
+        scan = self.scan_with({})
+        self.assertEqual((scan.status, scan.score), ('completed', 89))   # 2 high, 2 medium
+
+    def test_partial_scan_gets_a_score(self):
+        scan = self.scan_with({'trivy': EXIT_FAILED})
+        self.assertEqual((scan.status, scan.score), ('partial', 89))
+
+    def test_failed_scan_has_no_score(self):
+        scan = self.scan_with({'semgrep': EXIT_FAILED})
+        self.assertEqual(scan.status, 'failed')
+        self.assertIsNone(scan.score)
+
+    def test_errors_and_messages_hold_no_paths_or_user_code(self):
+        def bad_parser(path):
+            raise ToolError('SD-TOOL-OUTPUT-JSON', 'The tool result is not valid JSON.')
+        with patch.dict(tasks.PARSERS, {'semgrep': bad_parser}):
+            scan = self.scan_with({'trivy': EXIT_FAILED, 'trufflehog': TIMED_OUT})
+        self.assertEqual(scan.status, 'failed')
+        texts = [scan.error] + [e.get('message', '') for e in scan.tool_runs['tools'].values()]
+        for text in texts:
+            for secret in (settings.SCAN_WORKSPACE, settings.MEDIA_ROOT, 'print(1)', 'demo.zip'):
+                self.assertNotIn(secret, text)
+
+
+class ScoringTests(SimpleTestCase):
+    def test_clean_scan_scores_100(self):
+        self.assertEqual(compute_score({}), 100)
+        self.assertEqual(compute_score({'info': 50, 'weird': 9}), 100)   # not counted
+
+    def test_example_scores(self):
+        for counts, expected in (
+                ({'high': 2, 'medium': 2}, 89),                                  # Semgrep fixture
+                ({'critical': 4, 'high': 3, 'medium': 5, 'low': 1, 'info': 1}, 56),   # Trivy fixture
+                ({'high': 7}, 81),                                               # TruffleHog (assumed high)
+                ({'critical': 2}, 82),                                           # ClamAV EICAR (assumed critical)
+                ({'critical': 32, 'high': 76, 'medium': 46, 'low': 3}, 24)):     # Juice-Shop-like
+            with self.subTest(counts=counts):
+                self.assertEqual(compute_score(counts), expected)
+
+    def test_any_counted_finding_scores_below_100_and_worse_severities_cost_more(self):
+        scores = [compute_score({s: 1}) for s in ('critical', 'high', 'medium', 'low')]
+        self.assertEqual(scores, sorted(scores))
+        self.assertEqual(len(set(scores)), 4)
+        self.assertLess(scores[-1], 100)
+
+    def test_more_findings_never_raise_the_score(self):
+        for severity in ('critical', 'high', 'medium', 'low'):
+            scores = [compute_score({severity: n, 'high': 3}) for n in range(0, 300)]
+            self.assertEqual(scores, sorted(scores, reverse=True), severity)
+
+    def test_always_an_int_between_0_and_100(self):
+        for n in (0, 1, 7, 100, 10 ** 6):
+            score = compute_score({s: n for s in ('critical', 'high', 'medium', 'low')})
+            self.assertIsInstance(score, int)
+            self.assertTrue(0 <= score <= 100)
+        self.assertEqual(compute_score({s: 10 ** 6 for s in ('critical', 'high', 'medium', 'low')}), 20)
+
+
+class WorkerStartCleanupTests(SimpleTestCase):
+    def test_removes_every_tool_container_and_logs_the_count(self):
+        old = [FakeLeftover(), FakeLeftover()]
+        fake = FakeDocker(leftovers=old)
+        with override_settings(SCAN_RUNNER='docker'), \
+                patch('main_app.tool_runner.docker.from_env', return_value=fake), \
+                self.assertLogs('main_app.tasks', 'INFO') as logs:
+            worker_ready.send(sender=None)   # proves the handler is connected
+        self.assertTrue(all(c.removed for c in old))
+        self.assertEqual(fake.list_filters, {'label': 'securedeploy=tool-run'})
+        self.assertIn('removed 2 old tool containers', logs.output[0])
+
+    def test_docker_down_does_not_stop_the_worker(self):
+        with override_settings(SCAN_RUNNER='docker'), \
+                patch('main_app.tool_runner.docker.from_env',
+                      side_effect=DockerException('down /var/run/docker.sock')), \
+                self.assertLogs('main_app.tasks', 'WARNING') as logs:
+            tasks.remove_stale_tool_containers(sender=None)
+        self.assertNotIn('docker.sock', logs.output[0])
+
+    def test_skipped_with_the_fake_runner(self):
+        with override_settings(SCAN_RUNNER='fake'), \
+                patch('main_app.tool_runner.docker.from_env', side_effect=AssertionError('docker used')) as env:
+            tasks.remove_stale_tool_containers(sender=None)
+        env.assert_not_called()
 
 
 class SeedScanRulesTests(TestCase):

@@ -122,6 +122,21 @@ Both run as your user, so the files belong to the same user as `TOOL_RUN_USER` (
 
 `ScanRule.config` is not read by the runner: each tool's options are fixed in `tool_runner.py`.
 
+### Worker crash check (manual, WSL, `SCAN_RUNNER=docker`)
+
+1. Start a scan, and while it is `running` kill the worker (`Ctrl+C` twice, or `kill -9 <pid>`).
+2. Start the worker again. It removes old tool containers at start (log: `removed N old tool containers`).
+3. Redis delivers the scan again (within the visibility timeout, 1 hour). It restarts from a clean state and ends `completed`, `partial` or `failed`.
+4. Check that nothing is left: `docker ps -a --filter label=securedeploy=tool-run` is empty and `$SCAN_WORKSPACE/<scan id>` does not exist.
+
+### Running the tests
+
+From `backend/`, with Postgres running:
+
+    python manage.py test main_app
+
+The tests need no Docker; one real-Docker Semgrep test only runs when `SCAN_RUNNER=docker`.
+
 ## User Stories
 
 - As a user, I want to create an account, sign in, and sign out so I can manage my projects.
@@ -304,6 +319,23 @@ Each scan has at most one report (`reports.scan_id` is unique).
 
 - Review feedback and mark it new, reviewed, or resolved
 - Enable or disable scan rules and set their config, timeout, and minimum severity for each level
+
+## Security score
+
+Completed and partial scans get a score from 0 to 100; failed scans have none. Each severity takes a penalty that grows with the number of findings and levels off at a cap:
+
+    penalty = cap × (1 − e^(−count / k))
+    score   = 100 − sum of penalties, rounded down
+
+| Severity | Cap | k |
+| --- | --- | --- |
+| Critical | 35 | 3 |
+| High | 25 | 5 |
+| Medium | 15 | 10 |
+| Low | 5 | 20 |
+| Info | 0 | – |
+
+The caps add up to 80, so the lowest possible score is 20. Only a scan with no counted findings scores 100. Examples: 2 high + 2 medium → 89; 4 critical, 3 high, 5 medium, 1 low → 56; 32 critical, 76 high, 46 medium, 3 low → 24.
 
 ## AI data and limits
 

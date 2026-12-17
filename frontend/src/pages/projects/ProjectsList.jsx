@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { getAllProjects, deleteProjectById } from '../../services/projectService'
+import { Link } from 'react-router'
+import { fetchAllProjects, deleteProject } from '../../services/ProjectServices'
 import ErrorList from '../../components/ErrorList'
 
-function ProjectsPage() {
+function ProjectsList() {
   const [projects, setProjects] = useState([])
   const [loading, setLoading] = useState(true)
   const [errors, setErrors] = useState(null)
@@ -14,9 +14,9 @@ function ProjectsPage() {
     let active = true
     setLoading(true)
     setErrors(null)
-    async function loadProjects() {
+    async function getAllProjects() {
       try {
-        const data = await getAllProjects()
+        const data = await fetchAllProjects()
         if (active) setProjects(data)
       } catch (error) {
         if (active) setErrors(error.response?.data || 'Unable to load your projects. Please try again.')
@@ -24,8 +24,10 @@ function ProjectsPage() {
         if (active) setLoading(false)
       }
     }
-    loadProjects()
-    return () => { active = false }
+    getAllProjects()
+    return () => {
+      active = false
+    }
   }, [reload])
 
   async function handleDelete(project) {
@@ -34,7 +36,7 @@ function ProjectsPage() {
     setDeletingId(project.id)
     setErrors(null)
     try {
-      await deleteProjectById(project.id)
+      await deleteProject(project.id)
       setProjects((currentProjects) => currentProjects.filter((item) => item.id !== project.id))
     } catch (error) {
       setErrors(error.response?.data || 'Unable to delete the project. Please try again.')
@@ -70,4 +72,4 @@ function ProjectsPage() {
   )
 }
 
-export default ProjectsPage
+export default ProjectsList

@@ -1,50 +1,61 @@
 import { useEffect, useState } from 'react'
-import { getUser, logout } from './services/authService'
-// Replaces main_app/urls.py + project/urls.py for PAGES.
-// Django's urls.py now only lists /api/ endpoints.
-import { Route, Routes, useNavigate } from 'react-router-dom'
+import { getUser, logout, getAuthDestination } from './services/AuthServices'
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import Navbar from './components/Navbar'
-import ProtectedRoute from './components/ProtectedRoute'
-import StaffRoute from './components/StaffRoute'
-import GuestRoute from './components/GuestRoute'
 import Homepage from './pages/Homepage'
-import SigninPage from './pages/SigninPage'
-import SignupPage from './pages/SignupPage'
+import SignIn from './pages/auth/SignIn'
+import SignUp from './pages/auth/SignUp'
 import Dashboard from './pages/Dashboard'
-import ProjectsPage from './pages/projects/ProjectsPage'
-import ProjectFormPage from './pages/projects/ProjectFormPage'
-import ProjectDetailPage from './pages/projects/ProjectDetailPage'
-import NewScanPage from './pages/scans/NewScanPage'
-import ScanDetailPage from './pages/scans/ScanDetailPage'
-import FindingDetailPage from './pages/findings/FindingDetailPage'
-import SubmitFeedbackPage from './pages/feedback/SubmitFeedbackPage'
-import MyFeedbackPage from './pages/feedback/MyFeedbackPage'
-import HelpPage from './pages/help/HelpPage'
-import AnalyticsPage from './pages/admin/AnalyticsPage'
-import ProjectAnalysisPage from './pages/admin/ProjectAnalysisPage'
-import CommonRisksPage from './pages/admin/CommonRisksPage'
-import ScanRulesPage from './pages/admin/ScanRulesPage'
-import FeedbackReviewPage from './pages/admin/FeedbackReviewPage'
+import ProjectsList from './pages/projects/ProjectsList'
+import CreateProject from './pages/projects/CreateProject'
+import EditProject from './pages/projects/EditProject'
+import ProjectDetails from './pages/projects/ProjectDetails'
+import CreateScan from './pages/scans/CreateScan'
+import ScanDetails from './pages/scans/ScanDetails'
+import FindingDetails from './pages/findings/FindingDetails'
+import SubmitFeedback from './pages/feedback/SubmitFeedback'
+import MyFeedback from './pages/feedback/MyFeedback'
+import Help from './pages/help/Help'
+import AdminDashboard from './pages/admin/AdminDashboard'
+import ProjectAnalysis from './pages/admin/ProjectAnalysis'
+import CommonRisks from './pages/admin/CommonRisks'
+import ScanRules from './pages/admin/ScanRules'
+import FeedbackReview from './pages/admin/FeedbackReview'
+import PageNotFound from './pages/PageNotFound'
 
 function App() {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
   const navigate = useNavigate()
+  const location = useLocation()
+  const from = location.pathname + location.search + location.hash
+  const signInRedirect = <Navigate to="/login" replace state={{ from }} />
 
   useEffect(() => {
     let active = true
-    getUser()
-      .then((user) => { if (active) setUser(user) })
-      .catch(() => { if (active) setUser(null) })
-      .finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
+
+    async function getCurrentUser() {
+      try {
+        const response = await getUser()
+        if (active) setUser(response)
+      } catch {
+        if (active) setUser(null)
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+
+    getCurrentUser()
+    return () => {
+      active = false
+    }
   }, [])
 
   async function handleLogout() {
     try {
       await logout()
     } catch {
-      // The local tokens are cleared even when the logout request fails.
+      // Logout clears the saved tokens even if the server is unavailable.
     } finally {
       setUser(null)
       navigate('/')
@@ -55,28 +66,84 @@ function App() {
     <>
       <Navbar user={user} loading={loading} handleLogout={handleLogout} />
       <main>
-        <Routes>
-          <Route path="/" element={<Homepage user={user} loading={loading} />} />
-          <Route path="/login" element={<GuestRoute user={user} loading={loading}><SigninPage setUser={setUser} /></GuestRoute>} />
-          <Route path="/signup" element={<GuestRoute user={user} loading={loading}><SignupPage setUser={setUser} /></GuestRoute>} />
-          <Route path="/dashboard" element={<ProtectedRoute user={user} loading={loading}><Dashboard user={user} /></ProtectedRoute>} />
-          <Route path="/projects" element={<ProtectedRoute user={user} loading={loading}><ProjectsPage /></ProtectedRoute>} />
-          <Route path="/projects/new" element={<ProtectedRoute user={user} loading={loading}><ProjectFormPage /></ProtectedRoute>} />
-          <Route path="/projects/:id/edit" element={<ProtectedRoute user={user} loading={loading}><ProjectFormPage /></ProtectedRoute>} />
-          <Route path="/projects/:id" element={<ProtectedRoute user={user} loading={loading}><ProjectDetailPage /></ProtectedRoute>} />
-          <Route path="/projects/:id/scans/new" element={<ProtectedRoute user={user} loading={loading}><NewScanPage /></ProtectedRoute>} />
-          <Route path="/scans/:id" element={<ProtectedRoute user={user} loading={loading}><ScanDetailPage /></ProtectedRoute>} />
-          <Route path="/findings/:id" element={<ProtectedRoute user={user} loading={loading}><FindingDetailPage /></ProtectedRoute>} />
-          <Route path="/feedback" element={<ProtectedRoute user={user} loading={loading}><SubmitFeedbackPage /></ProtectedRoute>} />
-          <Route path="/feedback/mine" element={<ProtectedRoute user={user} loading={loading}><MyFeedbackPage /></ProtectedRoute>} />
-          <Route path="/help" element={<ProtectedRoute user={user} loading={loading}><HelpPage /></ProtectedRoute>} />
-          <Route path="/admin" element={<StaffRoute user={user} loading={loading}><AnalyticsPage /></StaffRoute>} />
-          <Route path="/admin/project-analysis" element={<StaffRoute user={user} loading={loading}><ProjectAnalysisPage /></StaffRoute>} />
-          <Route path="/admin/common-risks" element={<StaffRoute user={user} loading={loading}><CommonRisksPage /></StaffRoute>} />
-          <Route path="/admin/rules" element={<StaffRoute user={user} loading={loading}><ScanRulesPage /></StaffRoute>} />
-          <Route path="/admin/feedback" element={<StaffRoute user={user} loading={loading}><FeedbackReviewPage /></StaffRoute>} />
-          <Route path="*" element={<p>Page not found.</p>} />
-        </Routes>
+        {loading ? <p role="status">Loading...</p> : (
+          <Routes>
+            <Route path="/" element={<Homepage user={user} loading={loading} />} />
+            <Route
+              path="/login"
+              element={user ? <Navigate to={getAuthDestination(user, location.state?.from)} replace /> : <SignIn setUser={setUser} />}
+            />
+            <Route
+              path="/signup"
+              element={user ? <Navigate to={getAuthDestination(user, location.state?.from)} replace /> : <SignUp setUser={setUser} />}
+            />
+            <Route
+              path="/dashboard"
+              element={user ? <Dashboard user={user} /> : signInRedirect}
+            />
+            <Route
+              path="/projects"
+              element={user ? <ProjectsList /> : signInRedirect}
+            />
+            <Route
+              path="/projects/new"
+              element={user ? <CreateProject /> : signInRedirect}
+            />
+            <Route
+              path="/projects/:projectId/edit"
+              element={user ? <EditProject /> : signInRedirect}
+            />
+            <Route
+              path="/projects/:projectId"
+              element={user ? <ProjectDetails /> : signInRedirect}
+            />
+            <Route
+              path="/projects/:projectId/scans/new"
+              element={user ? <CreateScan /> : signInRedirect}
+            />
+            <Route
+              path="/scans/:scanId"
+              element={user ? <ScanDetails /> : signInRedirect}
+            />
+            <Route
+              path="/findings/:findingId"
+              element={user ? <FindingDetails key={location.pathname} /> : signInRedirect}
+            />
+            <Route
+              path="/feedback"
+              element={user ? <SubmitFeedback /> : signInRedirect}
+            />
+            <Route
+              path="/feedback/mine"
+              element={user ? <MyFeedback /> : signInRedirect}
+            />
+            <Route
+              path="/help"
+              element={user ? <Help /> : signInRedirect}
+            />
+            <Route
+              path="/admin"
+              element={user ? (user.is_staff ? <AdminDashboard /> : <Navigate to="/dashboard" replace />) : signInRedirect}
+            />
+            <Route
+              path="/admin/project-analysis"
+              element={user ? (user.is_staff ? <ProjectAnalysis /> : <Navigate to="/dashboard" replace />) : signInRedirect}
+            />
+            <Route
+              path="/admin/common-risks"
+              element={user ? (user.is_staff ? <CommonRisks /> : <Navigate to="/dashboard" replace />) : signInRedirect}
+            />
+            <Route
+              path="/admin/rules"
+              element={user ? (user.is_staff ? <ScanRules /> : <Navigate to="/dashboard" replace />) : signInRedirect}
+            />
+            <Route
+              path="/admin/feedback"
+              element={user ? (user.is_staff ? <FeedbackReview /> : <Navigate to="/dashboard" replace />) : signInRedirect}
+            />
+            <Route path="*" element={<PageNotFound />} />
+          </Routes>
+        )}
       </main>
     </>
   )

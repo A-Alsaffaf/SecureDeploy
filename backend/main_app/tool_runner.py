@@ -344,6 +344,15 @@ def _remove_leftovers(client, scan_id):
         _remove(old)
 
 
+def remove_tool_containers():
+    """Remove every tool container, of any scan. Returns how many were found."""
+    client = docker.from_env()
+    old = client.containers.list(all=True, filters={"label": "securedeploy=tool-run"})
+    for container in old:
+        _remove(container)
+    return len(old)
+
+
 def _log_tail(container, lines=20):
     """Server log only. Container output is untrusted, so repr() escapes control characters."""
     try:

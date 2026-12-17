@@ -1,14 +1,16 @@
-// Replaces registration/login.html (Django's built-in LoginView + {{ form.as_p }})
 import { useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { signIn, getAuthDestination } from '../services/authService'
-import ErrorList from '../components/ErrorList'
-import GoogleSignInButton from '../components/GoogleSignInButton'
+import { Link, useLocation, useNavigate } from 'react-router'
+import { signIn, getAuthDestination } from '../../services/AuthServices'
+import ErrorList from '../../components/ErrorList'
+import GoogleSignInButton from '../../components/GoogleSignInButton'
 
-function SigninPage({ setUser }) {
+function SignIn({ setUser }) {
   const navigate = useNavigate()
   const location = useLocation()
-  const [formData, setFormData] = useState({ username: '', password: '' })
+  const [formData, setFormData] = useState({
+    username: '',
+    password: '',
+  })
   const [errors, setErrors] = useState(null)
   const [pending, setPending] = useState(false)
   const [googlePending, setGooglePending] = useState(false)
@@ -39,12 +41,30 @@ function SigninPage({ setUser }) {
       <h1>Log in</h1>
       <ErrorList errors={errors} />
       <form onSubmit={handleSubmit}>
-        <label>Username
-          <input name="username" value={formData.username} onChange={handleChange} required autoComplete="username" />
-        </label>
-        <label>Password
-          <input type="password" name="password" value={formData.password} onChange={handleChange} required autoComplete="current-password" />
-        </label>
+        <div>
+          <label htmlFor="username">Username</label>
+          <input
+            id="username"
+            type="text"
+            name="username"
+            value={formData.username}
+            onChange={handleChange}
+            required
+            autoComplete="username"
+          />
+        </div>
+        <div>
+          <label htmlFor="password">Password</label>
+          <input
+            id="password"
+            type="password"
+            name="password"
+            value={formData.password}
+            onChange={handleChange}
+            required
+            autoComplete="current-password"
+          />
+        </div>
         <button type="submit" disabled={pending || googlePending}>{pending ? 'Logging in...' : 'Log in'}</button>
       </form>
       {!pending && <GoogleSignInButton setUser={setUser} onPendingChange={setGooglePending} />}
@@ -53,4 +73,4 @@ function SigninPage({ setUser }) {
   )
 }
 
-export default SigninPage
+export default SignIn

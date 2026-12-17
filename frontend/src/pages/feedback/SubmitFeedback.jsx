@@ -1,12 +1,17 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { submitFeedback } from '../../services/feedbackService'
-import { getAllScans } from '../../services/scanService'
+import { Link, useNavigate } from 'react-router'
+import { submitFeedback } from '../../services/FeedbackServices'
+import { fetchAllScans } from '../../services/ScanServices'
 import ErrorList from '../../components/ErrorList'
 
-function SubmitFeedbackPage() {
+function SubmitFeedback() {
   const navigate = useNavigate()
-  const [formData, setFormData] = useState({ type: 'rating', stars: '', message: '', scan: '' })
+  const [formData, setFormData] = useState({
+    type: 'rating',
+    stars: '',
+    message: '',
+    scan: '',
+  })
   const [scans, setScans] = useState([])
   const [loading, setLoading] = useState(true)
   const [scanErrors, setScanErrors] = useState(null)
@@ -18,9 +23,9 @@ function SubmitFeedbackPage() {
     let active = true
     setLoading(true)
     setScanErrors(null)
-    async function loadScans() {
+    async function getAllScans() {
       try {
-        const data = await getAllScans()
+        const data = await fetchAllScans()
         if (active) setScans(data)
       } catch (error) {
         if (active) setScanErrors('Unable to load your scans. You can still submit general feedback without a scan.')
@@ -28,8 +33,10 @@ function SubmitFeedbackPage() {
         if (active) setLoading(false)
       }
     }
-    loadScans()
-    return () => { active = false }
+    getAllScans()
+    return () => {
+      active = false
+    }
   }, [reload])
 
   function handleChange(event) {
@@ -70,40 +77,70 @@ function SubmitFeedbackPage() {
       <p><Link to="/feedback/mine">My feedback</Link></p>
       <ErrorList errors={errors} />
       <form onSubmit={handleSubmit}>
-        <label>Feedback type
-          <select name="type" value={formData.type} onChange={handleChange} disabled={submitting}>
+        <div>
+          <label htmlFor="type">Feedback type</label>
+          <select
+            id="type"
+            name="type"
+            value={formData.type}
+            onChange={handleChange}
+            disabled={submitting}
+          >
             <option value="rating">Rating</option>
             <option value="issue">Issue</option>
             <option value="proposal">Proposal</option>
           </select>
-        </label>
+        </div>
         {formData.type === 'rating' && (
           <fieldset disabled={submitting}>
             <legend>Star rating (required)</legend>
             {[1, 2, 3, 4, 5].map((stars) => (
-              <label key={stars}>
-                <input type="radio" name="stars" value={stars} checked={formData.stars === String(stars)} onChange={handleChange} required />
-                {stars} {stars === 1 ? 'star' : 'stars'}
-              </label>
+              <div key={stars}>
+                <label htmlFor={`stars-${stars}`}>{stars} {stars === 1 ? 'star' : 'stars'}</label>
+                <input
+                  id={`stars-${stars}`}
+                  type="radio"
+                  name="stars"
+                  value={stars}
+                  checked={formData.stars === String(stars)}
+                  onChange={handleChange}
+                  required
+                />
+              </div>
             ))}
           </fieldset>
         )}
-        <label>Message {formData.type === 'rating' ? '(optional)' : '(required)'}
-          <textarea name="message" value={formData.message} onChange={handleChange} required={formData.type !== 'rating'} disabled={submitting} />
-        </label>
+        <div>
+          <label htmlFor="message">Message {formData.type === 'rating' ? '(optional)' : '(required)'}</label>
+          <textarea
+            id="message"
+            name="message"
+            value={formData.message}
+            onChange={handleChange}
+            required={formData.type !== 'rating'}
+            disabled={submitting}
+          />
+        </div>
         <ErrorList errors={scanErrors} />
         {scanErrors && <button type="button" disabled={loading || submitting} onClick={() => setReload(reload + 1)}>Reload scans</button>}
         {loading && <p role="status">Loading your scans...</p>}
-        <label>Related scan (optional)
-          <select name="scan" value={formData.scan} onChange={handleChange} disabled={loading || submitting || Boolean(scanErrors)}>
+        <div>
+          <label htmlFor="scan">Related scan (optional)</label>
+          <select
+            id="scan"
+            name="scan"
+            value={formData.scan}
+            onChange={handleChange}
+            disabled={loading || submitting || Boolean(scanErrors)}
+          >
             <option value="">General feedback (no scan)</option>
             {scans.map((scan) => <option key={scan.id} value={scan.id}>Scan #{scan.id} - {scan.project_name} ({scan.status})</option>)}
           </select>
-        </label>
+        </div>
         <button type="submit" disabled={submitting}>{submitting ? 'Submitting...' : 'Submit feedback'}</button>
       </form>
     </section>
   )
 }
 
-export default SubmitFeedbackPage
+export default SubmitFeedback
