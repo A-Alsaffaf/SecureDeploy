@@ -129,6 +129,14 @@ Both run as your user, so the files belong to the same user as `TOOL_RUN_USER` (
 3. Redis delivers the scan again (within the visibility timeout, 1 hour). It restarts from a clean state and ends `completed`, `partial` or `failed`.
 4. Check that nothing is left: `docker ps -a --filter label=securedeploy=tool-run` is empty and `$SCAN_WORKSPACE/<scan id>` does not exist.
 
+### Running the tests
+
+From `backend/`, with Postgres running:
+
+    python manage.py test main_app
+
+The tests need no Docker; one real-Docker Semgrep test only runs when `SCAN_RUNNER=docker`.
+
 ## User Stories
 
 - As a user, I want to create an account, sign in, and sign out so I can manage my projects.
