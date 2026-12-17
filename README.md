@@ -101,6 +101,26 @@ Testing a scan end to end with Postman: [docs/testing-the-scan-flow.md](docs/tes
 | `REDIS_URL` | Redis connection URL, e.g. `redis://localhost:6379/0`. |
 | `SCAN_WORKSPACE` | Folder where uploaded code is unpacked for scanning. |
 | `SCAN_RUNNER` | `docker` runs the real scanners, `fake` returns sample findings. |
+| `TRUFFLEHOG_IMAGE`, `TRIVY_IMAGE`, `CLAMAV_IMAGE` | Scanner images (version tags). A missing image fails the scan with `SD-TOOL-IMAGE`; nothing is pulled at scan time. |
+| `TRIVY_CACHE_PATH`, `CLAMAV_DB_PATH` | Preloaded Trivy database and ClamAV signatures (default `backend/tool-data/`). A missing one fails with `SD-TOOL-DATA`. |
+| `TRUFFLEHOG_MEMORY_LIMIT`, `TRIVY_MEMORY_LIMIT`, `CLAMAV_MEMORY_LIMIT` | Memory limit per tool container. |
+
+### Tool data setup (once, in WSL, with internet)
+
+The scanners run with no network, so their data is downloaded once by an administrator, never at scan time. Repeat the commands to refresh it.
+
+```bash
+cd backend && mkdir -p tool-data/trivy-cache tool-data/clamav-db
+docker pull trufflesecurity/trufflehog:3.94.1 && docker pull aquasec/trivy:0.77.0 && docker pull clamav/clamav:1.5.5
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/tool-data/trivy-cache:/cache" \
+  aquasec/trivy:0.77.0 --cache-dir /cache image --download-db-only
+docker run --rm --user "$(id -u):$(id -g)" --entrypoint freshclam -v "$PWD/tool-data/clamav-db:/clamav-db" \
+  clamav/clamav:1.5.5 --datadir=/clamav-db --log=/dev/null
+```
+
+Both run as your user, so the files belong to the same user as `TOOL_RUN_USER` (default `1000:1000`).
+
+`ScanRule.config` is not read by the runner: each tool's options are fixed in `tool_runner.py`.
 
 ## User Stories
 

@@ -1,0 +1,15 @@
+LibClamAV Warning: **************************************************
+LibClamAV Warning: ***  The virus database is older than 7 days!  ***
+LibClamAV Warning: ***   Please update it as soon as possible.    ***
+LibClamAV Warning: **************************************************
+/src/target/eicar.txt: Eicar-Signature FOUND
+/src/target/sub dir/second file.exe: Win.Test.EICAR_HDB-1 FOUND
+
+----------- SCAN SUMMARY -----------
+Known viruses: 3628222
+Engine version: 1.5.5
+Scanned directories: 1
+Scanned files: 2
+Infected files: 2
+Data scanned: 69 B
+Time: 8.081 sec (0 m 8 s)

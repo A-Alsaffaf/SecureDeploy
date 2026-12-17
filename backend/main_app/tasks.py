@@ -19,6 +19,7 @@ FINAL_STATUSES = ("completed", "partial", "failed")
 
 # tool name -> parser. A tool with no entry has no runner yet (it is recorded as skipped).
 PARSERS = {"semgrep": parse_semgrep}
+INCOMPLETE_ERRORS = ("TooManyLines", "LineTooLong")   # reader errors that mean part of the output was not read
 GENERIC_ERROR = "The scan failed unexpectedly (internal error)."
 SEMGREP_NOTE = "Semgrep skips its default folders (for example node_modules and .git)."
 
@@ -83,6 +84,9 @@ def _run_rule(scan, rule, tools):
     saved = save_findings(scan, rule.tool, kept)
     entry.update(status="completed", saved=saved.saved, dropped_by_cap=saved.dropped,
                  filtered_by_min_severity=len(findings) - len(kept), parse_errors=parse_errors)
+    # The reader stopped early or dropped a line, so the findings may be missing some. Never read as "clean".
+    if any(isinstance(e, dict) and e.get("type") in INCOMPLETE_ERRORS for e in parse_errors):
+        entry["incomplete"] = True
     return True
 
 

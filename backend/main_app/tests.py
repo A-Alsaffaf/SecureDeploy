@@ -1,5 +1,6 @@
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase, APITransactionTestCase
+import dataclasses
 import io
 import json
 import zipfile
@@ -1146,9 +1147,9 @@ class FakeContainer:
     def start(self):
         self.status = 'running'
         if self.owner.link_to:
-            os.symlink(self.owner.link_to, self.out / 'semgrep.json')
+            os.symlink(self.owner.link_to, self.out / self.owner.output_name)
         elif self.owner.output is not None:
-            (self.out / 'semgrep.json').write_text(self.owner.output)
+            (self.out / self.owner.output_name).write_text(self.owner.output)
 
     def wait(self, timeout=None):
         self.owner.wait_timeout = timeout
@@ -1176,8 +1177,8 @@ class FakeDocker:
     """Stands in for docker.from_env(): records what the runner asks for."""
 
     def __init__(self, exit_code=0, oom=False, output='{"results": []}', hang=False,
-                 create_error=None, link_to=None, wait_error=None, leftovers=()):
-        self.exit_code, self.oom, self.output = exit_code, oom, output
+                 create_error=None, link_to=None, wait_error=None, leftovers=(), output_name='semgrep.json'):
+        self.exit_code, self.oom, self.output, self.output_name = exit_code, oom, output, output_name
         self.hang, self.create_error, self.link_to = hang, create_error, link_to
         self.wait_error, self.leftovers = wait_error, list(leftovers)
         self.created = self.container = self.wait_timeout = self.list_filters = None
@@ -1278,6 +1279,27 @@ class ToolRunnerTests(SimpleTestCase):
                 self.assertEqual(result.exit_code, code)
                 self.assertTrue(fake.container.removed)
 
+    def test_an_exit_code_listed_as_ok_is_a_success_and_others_still_fail(self):
+        spec = dataclasses.replace(tool_runner.TOOLS['semgrep'], ok_exit_codes=(0, 1))
+        with patch.dict(tool_runner.TOOLS, {'semgrep': spec}):
+            result, _ = self.run_with(exit_code=1)
+            self.assertTrue(result.ok)
+            self.assertEqual(result.exit_code, 1)
+            result, _ = self.run_with(exit_code=2)
+            self.assertFailed(result, 'SD-TOOL-EXIT')
+
+    def test_every_tool_gets_the_same_sandbox_options(self):
+        _, semgrep = self.run_with()
+        other = dataclasses.replace(tool_runner.TOOLS['semgrep'], command=('other',), mounts=())
+        self.rule = SimpleNamespace(tool='other', timeout_seconds=60)
+        with patch.dict(tool_runner.TOOLS, {'other': other}):
+            result, fake = self.run_with()
+        self.assertTrue(result.ok)
+        self.assertEqual(fake.created['command'], ['other'])
+        self.assertEqual({v['bind'] for v in fake.created['volumes'].values()}, {'/src/target', '/out'})
+        same = [k for k in semgrep.created if k not in ('command', 'volumes')]
+        self.assertEqual({k: fake.created[k] for k in same}, {k: semgrep.created[k] for k in same})
+
     def test_timeout_kills_and_removes_the_container(self):
         result, fake = self.run_with(hang=True)
         self.assertFailed(result, 'SD-TOOL-TIMEOUT')
@@ -1331,7 +1353,7 @@ class ToolRunnerTests(SimpleTestCase):
         self.assertIsNone(fake.created)
 
     def test_unsupported_tool_and_bad_run_user_are_refused(self):
-        self.rule = SimpleNamespace(tool='trivy', timeout_seconds=60)
+        self.rule = SimpleNamespace(tool='bandit', timeout_seconds=60)
         result, fake = self.run_with()
         self.assertFailed(result, 'SD-TOOL-UNSUPPORTED')
         self.rule = SimpleNamespace(tool='semgrep', timeout_seconds=60)
@@ -1387,6 +1409,154 @@ class ToolRunnerTests(SimpleTestCase):
             with self.subTest(text=text):
                 result, _ = self.run_with(output=text)
                 self.assertFailed(result, 'SD-TOOL-OUTPUT-JSON')
+
+
+class ScanToolRunnerTests(SimpleTestCase):
+    """TruffleHog, Trivy and ClamAV through the same runner, with fake Docker."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.workspace = self.base / 'ws'
+        self.workdir = self.workspace / '5'
+        (self.workdir / 'code').mkdir(parents=True)
+        self.trivy_cache = self.base / 'trivy-cache'
+        (self.trivy_cache / 'db').mkdir(parents=True)
+        (self.trivy_cache / 'db' / 'trivy.db').write_bytes(b'db')
+        self.clamav_db = self.base / 'clamav-db'
+        self.clamav_db.mkdir()
+        (self.clamav_db / 'main.cvd').write_bytes(b'sigs')
+        user = f'{os.getuid()}:{os.getgid()}' if hasattr(os, 'getuid') else '1000:1000'
+        override = override_settings(SCAN_WORKSPACE=str(self.workspace), TOOL_RUN_USER=user,
+                                     TRIVY_CACHE_PATH=str(self.trivy_cache),
+                                     CLAMAV_DB_PATH=str(self.clamav_db))
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def run_with(self, tool, **options):
+        options.setdefault('output_name', tool_runner.TOOLS[tool].output_name)
+        fake = FakeDocker(**options)
+        with patch('main_app.tool_runner.docker.from_env', return_value=fake):
+            result = run_tool_container(SimpleNamespace(tool=tool, timeout_seconds=60), self.workdir)
+        return result, fake
+
+    def assertFailed(self, result, code):
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error_code, code)
+        self.assertNotIn(str(self.base), result.error_message)
+
+    def binds(self, kw):
+        return {v['bind']: v['mode'] for v in kw['volumes'].values()}
+
+    def test_every_tool_runs_in_the_same_sandbox(self):
+        for tool in ('trufflehog', 'trivy', 'clamav'):
+            with self.subTest(tool=tool):
+                result, fake = self.run_with(tool, output='{}')
+                kw = fake.created
+                self.assertTrue(result.ok, result.error_message)
+                self.assertEqual(kw['network_mode'], 'none')
+                self.assertTrue(kw['read_only'])
+                self.assertEqual(kw['cap_drop'], ['ALL'])
+                self.assertEqual(kw['security_opt'], ['no-new-privileges'])
+                self.assertEqual(kw['user'], settings.TOOL_RUN_USER)
+                self.assertEqual(kw['tmpfs'], {'/tmp': ''})
+                self.assertEqual(kw['memswap_limit'], kw['mem_limit'])
+                self.assertEqual(kw['labels'], {'securedeploy': 'tool-run', 'securedeploy.scan': '5'})
+                self.assertEqual(self.binds(kw)['/src/target'], 'ro')
+                self.assertEqual(self.binds(kw)['/out'], 'rw')
+                self.assertTrue(fake.container.removed)
+
+    def test_trufflehog_writes_through_a_capped_shell_redirect(self):
+        result, fake = self.run_with('trufflehog', output='{"DetectorName": "AWS"}\n')
+        kw = fake.created
+        self.assertEqual(kw['image'], settings.TRUFFLEHOG_IMAGE)
+        self.assertEqual(kw['mem_limit'], settings.TRUFFLEHOG_MEMORY_LIMIT)
+        self.assertEqual(kw['entrypoint'], ['sh', '-c'])
+        self.assertEqual(len(kw['command']), 1)
+        script = kw['command'][0]
+        self.assertTrue(script.startswith('ulimit -f '))
+        self.assertIn(' && exec ', script)   # no cap, no run
+        self.assertIn('--no-verification', script)
+        self.assertTrue(script.endswith('> /out/trufflehog.jsonl'))
+        self.assertEqual(set(self.binds(kw)), {'/src/target', '/out'})
+        self.assertTrue(result.ok)
+        self.assertEqual(result.output_path.name, 'trufflehog.jsonl')
+
+    def test_trufflehog_lines_are_left_to_the_parser_and_empty_output_is_fine(self):
+        for text in ('not json\n{"a": 1}\n', ''):
+            with self.subTest(text=text):
+                result, _ = self.run_with('trufflehog', output=text)
+                self.assertTrue(result.ok)
+                self.assertEqual(read_jsonl_output(result.output_path)[0], [{'a': 1}] if text else [])
+
+    def test_trivy_runs_offline_with_its_cache_read_only(self):
+        result, fake = self.run_with('trivy', output='{"Results": []}')
+        kw = fake.created
+        self.assertEqual(kw['image'], settings.TRIVY_IMAGE)
+        self.assertEqual(kw['mem_limit'], settings.TRIVY_MEMORY_LIMIT)
+        self.assertIsNone(kw['entrypoint'])
+        for flag in ('--skip-db-update', '--skip-check-update', '--offline-scan', '--cache-dir'):
+            self.assertIn(flag, kw['command'])
+        self.assertIn('vuln,misconfig,secret', kw['command'])
+        self.assertEqual(self.binds(kw)['/trivy-cache'], 'ro')
+        self.assertIn(str(self.trivy_cache.resolve()), kw['volumes'])
+        self.assertTrue(result.ok)
+        self.assertEqual(result.output_path.name, 'trivy.json')
+        result, _ = self.run_with('trivy', output='not json')
+        self.assertFailed(result, 'SD-TOOL-OUTPUT-JSON')
+
+    def test_clamav_exit_1_is_a_finished_scan_and_2_is_an_error(self):
+        for code in (0, 1):
+            with self.subTest(exit_code=code):
+                result, fake = self.run_with('clamav', exit_code=code, output='/src/target/a: X FOUND\n')
+                self.assertTrue(result.ok)
+                self.assertEqual(result.exit_code, code)
+        kw = fake.created
+        self.assertEqual(kw['image'], settings.CLAMAV_IMAGE)
+        self.assertEqual(kw['mem_limit'], settings.CLAMAV_MEMORY_LIMIT)
+        self.assertEqual(kw['entrypoint'], ['clamscan'])
+        self.assertIn('--log=/out/clamav.log', kw['command'])
+        self.assertEqual(self.binds(kw)['/clamav-db'], 'ro')
+        result, _ = self.run_with('clamav', exit_code=2)
+        self.assertFailed(result, 'SD-TOOL-EXIT')
+
+    def test_missing_or_empty_tool_data_fails_before_any_container(self):
+        for tool, setting in (('trivy', 'TRIVY_CACHE_PATH'), ('clamav', 'CLAMAV_DB_PATH')):
+            empty = self.base / f'empty-{tool}'
+            empty.mkdir()
+            for path in (self.base / 'nope', empty):
+                with self.subTest(tool=tool, path=path.name), override_settings(**{setting: str(path)}):
+                    result, fake = self.run_with(tool)
+                    self.assertFailed(result, 'SD-TOOL-DATA')
+                    self.assertIsNone(fake.created)
+
+    def test_missing_image_fails_and_is_never_pulled(self):
+        for tool in ('trufflehog', 'trivy', 'clamav'):
+            with self.subTest(tool=tool):
+                result, _ = self.run_with(tool, create_error=ImageNotFound('missing'))
+                self.assertFailed(result, 'SD-TOOL-IMAGE')
+
+    def test_text_and_jsonl_output_get_the_same_file_checks(self):
+        for tool in ('trufflehog', 'clamav'):
+            with self.subTest(tool=tool):
+                result, _ = self.run_with(tool, output=None)
+                self.assertFailed(result, 'SD-TOOL-OUTPUT-MISSING')
+                with override_settings(MAX_TOOL_OUTPUT_BYTES=10):
+                    result, _ = self.run_with(tool, output='x' * 11)
+                self.assertFailed(result, 'SD-TOOL-OUTPUT-SIZE')
+
+    def test_symlinked_text_output_is_rejected(self):
+        secret = self.base / 'secret.txt'
+        secret.write_text('leak')
+        try:
+            os.symlink(secret, self.base / 'probe')
+        except OSError:
+            self.skipTest('this system cannot create symlinks')
+        for tool in ('trufflehog', 'clamav'):
+            with self.subTest(tool=tool):
+                result, _ = self.run_with(tool, link_to=secret)
+                self.assertFailed(result, 'SD-TOOL-OUTPUT-UNSAFE')
 
 
 class ReadJsonlOutputTests(SimpleTestCase):
@@ -1803,7 +1973,7 @@ class FakeRunnerTests(SimpleTestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
+        self.base = Path(self.tmp.name).resolve()   # tool_runner resolves paths (8.3 short TEMP names on Windows)
         self.workspace = self.base / 'ws'
         self.workdir = self.workspace / '5'
         (self.workdir / 'code').mkdir(parents=True)
@@ -1829,6 +1999,25 @@ class FakeRunnerTests(SimpleTestCase):
         self.assertEqual(result.output_path.read_bytes(), FIXTURE.read_bytes())
         findings, _ = parse_semgrep(result.output_path)
         self.assertEqual(len(findings), 6)
+
+    def test_new_tools_copy_their_own_small_sample_without_docker_or_tool_data(self):
+        fixtures = FIXTURE.parent
+        for tool, name, sample in (('trufflehog', 'trufflehog.jsonl', 'trufflehog_sample.jsonl'),
+                                   ('trivy', 'trivy.json', 'trivy_sample.json'),
+                                   ('clamav', 'clamav.log', 'clamav_sample.txt')):
+            with self.subTest(tool=tool):
+                result = self.run_fake(rule=SimpleNamespace(tool=tool, timeout_seconds=60))
+                self.assertTrue(result.ok, result.error_message)
+                self.assertEqual(result.output_path, self.workdir / 'out' / name)
+                self.assertEqual(result.output_path.read_bytes(), (fixtures / sample).read_bytes())
+                self.assertLess((fixtures / sample).stat().st_size, 20 * 1024)
+                text = result.output_path.read_text(encoding='utf-8')
+                self.assertNotIn('/pwd/', text)       # paths look like a real run: /src/target/...
+                self.assertNotIn('/scan/', text)
+        objects, errors = read_jsonl_output(fixtures / 'trufflehog_sample.jsonl')
+        self.assertEqual((len(objects), errors), (7, []))
+        lines, errors = read_text_output(fixtures / 'clamav_sample.txt')
+        self.assertEqual((sum(line.endswith(' FOUND') for line in lines), errors), (2, []))
 
     def test_bad_runner_name_is_refused(self):
         for name in ('podman', ''):
@@ -2092,6 +2281,20 @@ class RunScanWiringTests(ScanEnvMixin, TestCase):
         self.assertIn('not valid JSON', scan.error)
         self.assertEqual(scan.tool_runs['tools']['semgrep']['error_code'], 'SD-TOOL-OUTPUT-JSON')
         self.assertWorkspaceGone(scan)
+
+    def test_reader_limits_mark_the_tool_incomplete(self):
+        self.make_rule()
+        for errors, incomplete in (([{'type': 'TooManyLines', 'line': 5}], True),
+                                   ([{'type': 'InvalidLine', 'line': 1}, {'type': 'LineTooLong', 'line': 2}], True),
+                                   ([{'type': 'InvalidLine', 'line': 1}], False),
+                                   ([], False)):
+            with self.subTest(errors=errors), \
+                    patch.dict(tasks.PARSERS, {'semgrep': lambda path, e=errors: ([], e)}):
+                scan = self.run_new_scan()
+            entry = scan.tool_runs['tools']['semgrep']
+            self.assertEqual(entry['status'], 'completed')   # the status label is #29
+            self.assertEqual(entry.get('incomplete', False), incomplete)
+            self.assertEqual(entry['parse_errors'], errors)
 
     def test_fake_runner_refused_when_debug_is_off(self):
         self.make_rule()
