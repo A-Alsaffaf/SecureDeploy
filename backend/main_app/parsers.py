@@ -81,11 +81,9 @@ def _one_finding(result):
     if file is None:
         raise ValueError("the path is missing or outside the project")
 
-    message = extra.get("message", "")
-    if message is None:
-        message = ""
+    message = extra.get("message")
     if not isinstance(message, str):
-        raise ValueError("the result message is invalid")
+        message = ""
 
     start = result.get("start")
     line = start.get("line") if isinstance(start, dict) else None

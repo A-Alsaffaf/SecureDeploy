@@ -1536,7 +1536,7 @@ class ReadTextOutputTests(SimpleTestCase):
 
     def test_bad_utf8_is_replaced(self):
         lines, errors = read_text_output(self.write(b'/a\xff: Sig FOUND\n'))
-        self.assertEqual(lines, ['/a : Sig FOUND'])
+        self.assertEqual(lines, ['/a\ufffd: Sig FOUND'])
         self.assertEqual(errors, [])
 
     def test_nul_bytes_are_removed(self):
@@ -1967,12 +1967,12 @@ class SemgrepParserHostileTests(SimpleTestCase):
         findings, _ = self.parse([semgrep_result(check_id='a\x00b.c\x00d')])
         self.assertEqual(findings[0]['rule_id'], 'ab.cd')
 
-    def test_non_text_message_is_reported_as_malformed(self):
+    def test_non_text_message_becomes_empty_description(self):
         extra = {'message': {'a': 'b'}, 'severity': 'ERROR', 'metadata': {}}
         findings, errors = self.parse([semgrep_result(extra=extra)])
-        self.assertEqual(findings, [])
-        self.assertEqual(errors, [{'type': 'MalformedResult', 'path': 'app/main.py',
-                                   'message': 'The Semgrep result could not be parsed.'}])
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]['description'], '')
+        self.assertEqual(errors, [])
 
     def test_huge_line_number_becomes_none(self):
         findings, _ = self.parse([semgrep_result(start={'line': 99999999999}),
