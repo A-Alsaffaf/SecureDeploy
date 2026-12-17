@@ -197,6 +197,17 @@ SEMGREP_IMAGE = os.getenv(
 )
 SEMGREP_RULES_PATH = os.getenv(
     'SEMGREP_RULES_PATH', str(BASE_DIR.parent / 'infra' / 'semgrep' / 'p-default.yml'))
+# TODO: version tags only (no digests known yet). Pin each to the digest you tested on the hand run.
+TRUFFLEHOG_IMAGE = os.getenv('TRUFFLEHOG_IMAGE', 'trufflesecurity/trufflehog:3.94.1')
+TRIVY_IMAGE = os.getenv('TRIVY_IMAGE', 'aquasec/trivy:0.77.0')
+CLAMAV_IMAGE = os.getenv('CLAMAV_IMAGE', 'clamav/clamav:1.5.5')
+# Preloaded data, filled once by an administrator (see README). Never downloaded at scan time.
+TRIVY_CACHE_PATH = os.getenv('TRIVY_CACHE_PATH', str(BASE_DIR / 'tool-data' / 'trivy-cache'))
+CLAMAV_DB_PATH = os.getenv('CLAMAV_DB_PATH', str(BASE_DIR / 'tool-data' / 'clamav-db'))
+# Memory is a first guess, not measured yet (timings and memory are #35).
+TRUFFLEHOG_MEMORY_LIMIT = os.getenv('TRUFFLEHOG_MEMORY_LIMIT', '1g')
+TRIVY_MEMORY_LIMIT = os.getenv('TRIVY_MEMORY_LIMIT', '2g')
+CLAMAV_MEMORY_LIMIT = os.getenv('CLAMAV_MEMORY_LIMIT', '2g')
 TOOL_MEMORY_LIMIT = os.getenv('TOOL_MEMORY_LIMIT', '4g')
 TOOL_CPUS = float(os.getenv('TOOL_CPUS', '2'))
 TOOL_PIDS_LIMIT = int(os.getenv('TOOL_PIDS_LIMIT', '128'))

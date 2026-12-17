@@ -53,22 +53,112 @@ def _fail(code, message, **fields):
                          error_message=f"Scan failed ({code}). {message}", **fields)
 
 
+@dataclass(frozen=True)
+class Mount:
+    """A read-only host path that a tool needs. The host path comes from a setting."""
+    setting: str
+    bind: str
+    kind: str            # "file" or "dir"
+    missing_message: str
+    code: str = "SD-TOOL-CONFIG"
+    marker: str = ""     # a glob that must match inside a dir, so an empty folder counts as missing
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    """Everything that differs between tools. The sandbox options are shared (_sandbox_kwargs)."""
+    image_setting: str
+    command: tuple
+    output_name: str
+    memory_setting: str
+    reader: str = "json"            # "json", "jsonl" or "text": how the output file is checked
+    entrypoint: tuple | None = None
+    mounts: tuple = ()
+    ok_exit_codes: tuple = (0,)
+    fake_fixture: str = ""          # file in fixtures/ for the fake runner; Semgrep uses FAKE_FIXTURE
+
+
+# TruffleHog and ClamAV print to stdout, so each one writes its own file in /out:
+# TruffleHog through a shell redirect, ClamAV through its --log option. Never read container logs.
+# ulimit -f caps the redirect (512-byte blocks in some shells, 1024 in others: 50 to 100 MiB), and
+# the shell exits non-zero if the cap cannot be set, so a tool never runs without it.
+# clamscan is the entrypoint because the image's start script is not meant for a read-only, non-root run.
+TOOLS = {
+    "semgrep": ToolSpec(
+        image_setting="SEMGREP_IMAGE",
+        command=("semgrep", "scan", "--config", "/rules/p-default.yml",
+                 "--metrics=off", "--disable-version-check",   # the version check is mandatory offline
+                 "--json", "--output", f"/out/{OUTPUT_NAME}", "/src/target"),
+        output_name=OUTPUT_NAME,
+        memory_setting="TOOL_MEMORY_LIMIT",
+        mounts=(Mount("SEMGREP_RULES_PATH", "/rules/p-default.yml", "file",
+                      "The Semgrep rules file is missing. Ask an administrator to add infra/semgrep/p-default.yml."),),
+    ),
+    "trufflehog": ToolSpec(
+        image_setting="TRUFFLEHOG_IMAGE",
+        entrypoint=("sh", "-c"),
+        command=("ulimit -f 102400 && exec /usr/bin/trufflehog filesystem /src/target "
+                 "--json --no-verification --no-update > /out/trufflehog.jsonl",),
+        output_name="trufflehog.jsonl",
+        memory_setting="TRUFFLEHOG_MEMORY_LIMIT",
+        reader="jsonl",
+        fake_fixture="trufflehog_sample.jsonl",
+    ),
+    "trivy": ToolSpec(
+        image_setting="TRIVY_IMAGE",
+        command=("fs", "--scanners", "vuln,misconfig,secret", "--format", "json",
+                 "--output", "/out/trivy.json", "--cache-dir", "/trivy-cache",
+                 "--cache-backend", "memory",   # the mounted cache is read-only
+                 "--skip-db-update", "--skip-java-db-update", "--skip-check-update", "--offline-scan",
+                 "/src/target"),
+        output_name="trivy.json",
+        memory_setting="TRIVY_MEMORY_LIMIT",
+        mounts=(Mount("TRIVY_CACHE_PATH", "/trivy-cache", "dir",
+                      "The Trivy database is not installed on this server. Ask an administrator to run the tool data setup.",
+                      code="SD-TOOL-DATA", marker="db/trivy.db"),),
+        fake_fixture="trivy_sample.json",
+    ),
+    "clamav": ToolSpec(
+        image_setting="CLAMAV_IMAGE",
+        entrypoint=("clamscan",),
+        command=("-r", "-i", "--database=/clamav-db", "--log=/out/clamav.log", "/src/target"),
+        output_name="clamav.log",
+        memory_setting="CLAMAV_MEMORY_LIMIT",
+        reader="text",
+        mounts=(Mount("CLAMAV_DB_PATH", "/clamav-db", "dir",
+                      "The ClamAV signatures are not installed on this server. Ask an administrator to run the tool data setup.",
+                      code="SD-TOOL-DATA", marker="main.c[vl]d"),),
+        ok_exit_codes=(0, 1),   # 1 = a virus was found, which is a finished scan
+        fake_fixture="clamav_sample.txt",
+    ),
+}
+
+
 def _check_tool(rule):
-    if getattr(rule, "tool", None) != "semgrep":
+    """Return the settings of the rule's tool, or refuse a tool we do not run."""
+    spec = TOOLS.get(getattr(rule, "tool", None))
+    if spec is None:
         raise ToolError("SD-TOOL-UNSUPPORTED", "This tool is not supported yet.")
+    return spec
 
 
 def _check_config(rule):
-    _check_tool(rule)
+    """Returns (spec, {host path: bind path}) for the tool's extra read-only mounts."""
+    spec = _check_tool(rule)
     match = USER_RE.match(settings.TOOL_RUN_USER)
     if not match or int(match.group(1)) == 0:
         raise ToolError("SD-TOOL-CONFIG",
                         "TOOL_RUN_USER must be a non-root 'uid:gid', for example 1000:1000.")
-    rules_file = Path(settings.SEMGREP_RULES_PATH).resolve()
-    if not rules_file.is_file():
-        raise ToolError("SD-TOOL-CONFIG",
-                        "The Semgrep rules file is missing. Ask an administrator to add infra/semgrep/p-default.yml.")
-    return rules_file
+    extra = {}
+    for mount in spec.mounts:
+        host = Path(getattr(settings, mount.setting)).resolve()
+        found = host.is_file() if mount.kind == "file" else host.is_dir()
+        if found and mount.marker:
+            found = any(host.glob(mount.marker))
+        if not found:
+            raise ToolError(mount.code, mount.missing_message)
+        extra[str(host)] = mount.bind
+    return spec, extra
 
 
 def _check_workdir(workdir):
@@ -105,13 +195,16 @@ def _prepare_out_dir(out_dir, share_with_tool_user=True):
                 "Run the worker as the tool user, or set TOOL_RUN_USER to the worker's uid:gid.")
 
 
-def _semgrep_container_kwargs(code_dir, rules_file, out_dir, scan_id):
-    """Every Docker option in one place. The command is constants only; three mounts, nothing else."""
+def _sandbox_kwargs(spec, extra_mounts, code_dir, out_dir, scan_id):
+    """Every Docker option in one place, for every tool. The command is constants only."""
+    volumes = {str(code_dir): {"bind": "/src/target", "mode": "ro"}}
+    volumes.update({host: {"bind": bind, "mode": "ro"} for host, bind in extra_mounts.items()})
+    volumes[str(out_dir)] = {"bind": "/out", "mode": "rw"}
+    memory = getattr(settings, spec.memory_setting)
     return dict(
-        image=settings.SEMGREP_IMAGE,
-        command=["semgrep", "scan", "--config", "/rules/p-default.yml",
-                 "--metrics=off", "--disable-version-check",   # the version check is mandatory offline
-                 "--json", "--output", f"/out/{OUTPUT_NAME}", "/src/target"],
+        image=getattr(settings, spec.image_setting),
+        command=list(spec.command),
+        entrypoint=list(spec.entrypoint) if spec.entrypoint else None,
         network_mode="none",
         read_only=True,
         tmpfs={"/tmp": ""},
@@ -119,15 +212,11 @@ def _semgrep_container_kwargs(code_dir, rules_file, out_dir, scan_id):
         cap_drop=["ALL"],
         security_opt=["no-new-privileges"],
         user=settings.TOOL_RUN_USER,
-        mem_limit=settings.TOOL_MEMORY_LIMIT,
-        memswap_limit=settings.TOOL_MEMORY_LIMIT,   # same as mem_limit: no swap
+        mem_limit=memory,
+        memswap_limit=memory,   # same as mem_limit: no swap
         nano_cpus=int(settings.TOOL_CPUS * 1_000_000_000),
         pids_limit=settings.TOOL_PIDS_LIMIT,
-        volumes={
-            str(code_dir): {"bind": "/src/target", "mode": "ro"},
-            str(rules_file): {"bind": "/rules/p-default.yml", "mode": "ro"},
-            str(out_dir): {"bind": "/out", "mode": "rw"},
-        },
+        volumes=volumes,
         labels={"securedeploy": "tool-run", "securedeploy.scan": scan_id},
     )
 
@@ -157,6 +246,14 @@ def _read_output_bytes(path):
     if len(data) > limit:
         raise ToolError("SD-TOOL-OUTPUT-SIZE", "The tool result is too large.")
     return data
+
+
+def _check_output(spec, path):
+    """Same safety checks for every tool (regular file, no symlink, size cap). Parsers read it again."""
+    if spec.reader == "json":
+        read_json_output(path)
+    else:
+        _read_output_bytes(path)   # jsonl and text: bad lines are the parser's business, not a failed run
 
 
 def read_json_output(path):
@@ -256,7 +353,7 @@ def _log_tail(container, lines=20):
     logger.warning("tool container output (last %s lines): %r", lines, text[-4000:])
 
 
-def _wait_and_check(container, timeout, out_dir):
+def _wait_and_check(container, timeout, out_dir, spec):
     """Wait for the container, then check HOW it ended before the output file is looked at."""
     timed_out = False
     try:
@@ -276,7 +373,7 @@ def _wait_and_check(container, timeout, out_dir):
 
     exit_code, oom = state.get("ExitCode"), bool(state.get("OOMKilled"))
     seen = dict(exit_code=exit_code, timed_out=timed_out, oom_killed=oom)
-    if oom or timed_out or exit_code != 0:
+    if oom or timed_out or exit_code not in spec.ok_exit_codes:
         _log_tail(container)
     if oom:
         return _fail("SD-TOOL-OOM", "The scan ran out of memory and was stopped.", **seen)
@@ -284,22 +381,22 @@ def _wait_and_check(container, timeout, out_dir):
         return _fail("SD-TOOL-TIMEOUT", f"The scan took longer than {timeout} seconds and was stopped.", **seen)
     if exit_code == 137:
         return _fail("SD-TOOL-KILLED", "The scan was killed before it finished.", **seen)
-    if exit_code != 0:
+    if exit_code not in spec.ok_exit_codes:
         return _fail("SD-TOOL-EXIT", f"The scan tool stopped with an error (exit code {exit_code}).", **seen)
 
-    output = out_dir / OUTPUT_NAME
+    output = out_dir / spec.output_name
     try:
-        read_json_output(output)   # only a check here; the parser step reads it again
+        _check_output(spec, output)   # only a check here; the parser step reads it again
     except ToolError as exc:
         _log_tail(container)
         return _fail(exc.code, exc.message, **seen)
-    return ToolRunResult(ok=True, exit_code=0, output_path=output)
+    return ToolRunResult(ok=True, exit_code=exit_code, output_path=output)
 
 
 def run_tool_container(rule, workdir):
     """Run the tool for one scan folder. Returns a ToolRunResult; never raises for Docker problems."""
     try:
-        rules_file = _check_config(rule)
+        spec, extra_mounts = _check_config(rule)
         code_dir, out_dir = _check_workdir(workdir)
     except ToolError as exc:
         return _fail(exc.code, exc.message)
@@ -313,9 +410,9 @@ def run_tool_container(rule, workdir):
         _prepare_out_dir(out_dir)
         # create(), not run(): a missing image must fail here, never be pulled at scan time
         container = client.containers.create(
-            **_semgrep_container_kwargs(code_dir, rules_file, out_dir, scan_id))
+            **_sandbox_kwargs(spec, extra_mounts, code_dir, out_dir, scan_id))
         container.start()
-        return _wait_and_check(container, timeout, out_dir)
+        return _wait_and_check(container, timeout, out_dir, spec)
     except ToolError as exc:
         return _fail(exc.code, exc.message)
     except ImageNotFound:
@@ -347,15 +444,16 @@ def run_tool(rule, workdir):
 def _run_fake(rule, workdir):
     """Copy the sample output into out/ and check it like a real result. Never touches Docker."""
     try:
-        _check_tool(rule)
+        spec = _check_tool(rule)
         _, out_dir = _check_workdir(workdir)
         _prepare_out_dir(out_dir, share_with_tool_user=False)
-        output = out_dir / OUTPUT_NAME
+        output = out_dir / spec.output_name
+        sample = FAKE_FIXTURE.parent / spec.fake_fixture if spec.fake_fixture else FAKE_FIXTURE
         try:
-            shutil.copyfile(FAKE_FIXTURE, output)
+            shutil.copyfile(sample, output)
         except FileNotFoundError:
             raise ToolError("SD-TOOL-CONFIG", "The sample scan file is missing.")
-        read_json_output(output)
+        _check_output(spec, output)
     except ToolError as exc:
         return _fail(exc.code, exc.message)
     except OSError:

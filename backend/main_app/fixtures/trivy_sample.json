@@ -1,0 +1,349 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": {
+    "Version": "0.77.0"
+  },
+  "ArtifactName": "/src/target",
+  "ArtifactType": "repository",
+  "Results": [
+    {
+      "Target": "package-lock.json",
+      "Class": "lang-pkgs",
+      "Type": "npm",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2026-110180",
+          "VendorIDs": [
+            "GHSA-wjr9-j795-jxcr"
+          ],
+          "PkgID": "fast-uri@3.1.8",
+          "PkgName": "fast-uri",
+          "InstalledVersion": "3.1.8",
+          "FixedVersion": "2.4.8, 3.1.9, 4.2.3",
+          "Status": "fixed",
+          "SeveritySource": "ghsa",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-110180",
+          "Title": "fast-uri: fast-uri: Security policy bypass via improper host canonicalization",
+          "Description": "fast-uri is a dependency-free RFC 3986 URI parser and serializer for Node.js. In versions from 2.4.2 through 2.4.7, from 3.1.3 through 3.1.8, and from 4.0.1 through 4.2.2, for HTTP-family schemes the ",
+          "Severity": "MEDIUM",
+          "CweIDs": [
+            "CWE-20",
+            "CWE-436"
+          ],
+          "PublishedDate": "2026-10-20T07:17:08.687Z",
+          "LastModifiedDate": "2026-10-20T20:06:37.15Z"
+        },
+        {
+          "VulnerabilityID": "NSWG-ECO-428",
+          "PkgID": "base64url@0.0.6",
+          "PkgName": "base64url",
+          "InstalledVersion": "0.0.6",
+          "FixedVersion": ">=3.0.0",
+          "Status": "fixed",
+          "SeveritySource": "nodejs-security-wg",
+          "PrimaryURL": "https://hackerone.com/reports/321687",
+          "Title": "Out-of-bounds Read",
+          "Description": "`base64url` allocates uninitialized Buffers when number is passed in input on Node.js 4.x and below",
+          "Severity": "HIGH"
+        },
+        {
+          "VulnerabilityID": "CVE-2025-14505",
+          "VendorIDs": [
+            "GHSA-848j-6mx2-7j84"
+          ],
+          "PkgID": "elliptic@6.6.1",
+          "PkgName": "elliptic",
+          "InstalledVersion": "6.6.1",
+          "Status": "affected",
+          "SeveritySource": "ghsa",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2025-14505",
+          "Title": "elliptic: Key handling flaws in Elliptic",
+          "Description": "The ECDSA implementation of the Elliptic package generates incorrect signatures if an interim value of 'k' (as computed based on step 3.2 of  RFC 6979 https://datatracker.ietf.org/doc/html/rfc6979 ) h",
+          "Severity": "LOW",
+          "CweIDs": [
+            "CWE-1240"
+          ],
+          "PublishedDate": "2026-01-08T21:15:42.023Z",
+          "LastModifiedDate": "2026-06-17T08:36:02.05Z"
+        },
+        {
+          "VulnerabilityID": "CVE-2023-46233",
+          "VendorIDs": [
+            "GHSA-xwcq-pm8m-c4vf"
+          ],
+          "PkgID": "crypto-js@3.3.0",
+          "PkgName": "crypto-js",
+          "InstalledVersion": "3.3.0",
+          "FixedVersion": "4.2.0",
+          "Status": "fixed",
+          "SeveritySource": "ghsa",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-46233",
+          "Title": "crypto-js: PBKDF2 1,000 times weaker than specified in 1993 and 1.3M times weaker than current standard",
+          "Description": "crypto-js is a JavaScript library of crypto standards. Prior to version 4.2.0, crypto-js PBKDF2 is 1,000 times weaker than originally specified in 1993, and at least 1,300,000 times weaker than curren",
+          "Severity": "CRITICAL",
+          "CweIDs": [
+            "CWE-328",
+            "CWE-916",
+            "CWE-327"
+          ],
+          "PublishedDate": "2023-10-25T21:15:10.307Z",
+          "LastModifiedDate": "2026-06-23T18:17:34.057Z"
+        },
+        {
+          "VulnerabilityID": "CVE-2015-9235",
+          "VendorIDs": [
+            "GHSA-c7hr-j4mj-j2w6"
+          ],
+          "PkgID": "jsonwebtoken@0.1.0",
+          "PkgName": "jsonwebtoken",
+          "InstalledVersion": "0.1.0",
+          "FixedVersion": "4.2.2",
+          "Status": "fixed",
+          "SeveritySource": "ghsa",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2015-9235",
+          "Title": "nodejs-jsonwebtoken: verification step bypass with an altered token",
+          "Description": "In jsonwebtoken node module before 4.2.2 it is possible for an attacker to bypass verification when a token digitally signed with an asymmetric key (RS/ES family) of algorithms but instead the attacke",
+          "Severity": "CRITICAL",
+          "CweIDs": [
+            "CWE-20",
+            "CWE-327"
+          ],
+          "PublishedDate": "2018-05-29T20:29:00.33Z",
+          "LastModifiedDate": "2024-11-21T02:40:07.1Z"
+        },
+        {
+          "VulnerabilityID": "CVE-2015-9235",
+          "VendorIDs": [
+            "GHSA-c7hr-j4mj-j2w6"
+          ],
+          "PkgID": "jsonwebtoken@0.4.0",
+          "PkgName": "jsonwebtoken",
+          "InstalledVersion": "0.4.0",
+          "FixedVersion": "4.2.2",
+          "Status": "fixed",
+          "SeveritySource": "ghsa",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2015-9235",
+          "Title": "nodejs-jsonwebtoken: verification step bypass with an altered token",
+          "Description": "In jsonwebtoken node module before 4.2.2 it is possible for an attacker to bypass verification when a token digitally signed with an asymmetric key (RS/ES family) of algorithms but instead the attacke",
+          "Severity": "CRITICAL",
+          "CweIDs": [
+            "CWE-20",
+            "CWE-327"
+          ],
+          "PublishedDate": "2018-05-29T20:29:00.33Z",
+          "LastModifiedDate": "2024-11-21T02:40:07.1Z"
+        },
+        {
+          "VulnerabilityID": "CVE-0000-0001",
+          "VendorIDs": [
+            "GHSA-wjr9-j795-jxcr"
+          ],
+          "PkgID": "fast-uri@3.1.8",
+          "PkgName": "fast-uri",
+          "InstalledVersion": "3.1.8",
+          "FixedVersion": "2.4.8, 3.1.9, 4.2.3",
+          "Status": "fixed",
+          "SeveritySource": "ghsa",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-110180",
+          "Title": "fast-uri: fast-uri: Security policy bypass via improper host canonicalization",
+          "Description": "fast-uri is a dependency-free RFC 3986 URI parser and serializer for Node.js. In versions from 2.4.2 through 2.4.7, from 3.1.3 through 3.1.8, and from 4.0.1 through 4.2.2, for HTTP-family schemes the ",
+          "Severity": "UNKNOWN",
+          "CweIDs": [
+            "CWE-79: Cross-site Scripting"
+          ],
+          "PublishedDate": "2026-10-20T07:17:08.687Z",
+          "LastModifiedDate": "2026-10-20T20:06:37.15Z"
+        }
+      ]
+    },
+    {
+      "Target": "Dockerfile",
+      "Class": "config",
+      "Type": "dockerfile",
+      "Misconfigurations": [
+        {
+          "Type": "Dockerfile Security Check",
+          "ID": "DS-0001",
+          "Title": "':latest' tag used",
+          "Description": "When using a 'FROM' statement you should use a specific tag to avoid uncontrolled behavior when the image is updated.",
+          "Message": "Specify a tag in the 'FROM' statement for image 'gcr.io/distroless/nodejs24-debian13'",
+          "Namespace": "builtin.dockerfile.DS001",
+          "Query": "data.builtin.dockerfile.DS001.deny",
+          "Resolution": "Add a tag to the image in the 'FROM' statement",
+          "Severity": "MEDIUM",
+          "PrimaryURL": "https://avd.aquasec.com/misconfig/ds-0001",
+          "References": [
+            "https://avd.aquasec.com/misconfig/ds-0001"
+          ],
+          "Status": "FAIL",
+          "CauseMetadata": {
+            "Provider": "Dockerfile",
+            "Service": "general",
+            "StartLine": 23,
+            "EndLine": 23,
+            "Code": {
+              "Lines": [
+                {
+                  "Number": 23,
+                  "Content": "FROM gcr.io/distroless/nodejs24-debian13",
+                  "IsCause": true,
+                  "Annotation": "",
+                  "Truncated": false,
+                  "FirstCause": true,
+                  "LastCause": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "Type": "Dockerfile Security Check",
+          "ID": "DS-9999",
+          "Title": "':latest' tag used",
+          "Description": "When using a 'FROM' statement you should use a specific tag to avoid uncontrolled behavior when the image is updated.",
+          "Message": "Specify a tag in the 'FROM' statement for image 'gcr.io/distroless/nodejs24-debian13'",
+          "Namespace": "builtin.dockerfile.DS001",
+          "Query": "data.builtin.dockerfile.DS001.deny",
+          "Resolution": "Add a tag to the image in the 'FROM' statement",
+          "Severity": "MEDIUM",
+          "PrimaryURL": "https://avd.aquasec.com/misconfig/ds-0001",
+          "References": [
+            "https://avd.aquasec.com/misconfig/ds-0001"
+          ],
+          "Status": "PASS",
+          "CauseMetadata": {
+            "Provider": "Dockerfile",
+            "Service": "general",
+            "StartLine": 23,
+            "EndLine": 23,
+            "Code": {
+              "Lines": [
+                {
+                  "Number": 23,
+                  "Content": "FROM gcr.io/distroless/nodejs24-debian13",
+                  "IsCause": true,
+                  "Annotation": "",
+                  "Truncated": false,
+                  "FirstCause": true,
+                  "LastCause": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "Type": "Dockerfile Security Check",
+          "ID": "DS-9998",
+          "Title": "':latest' tag used",
+          "Description": "When using a 'FROM' statement you should use a specific tag to avoid uncontrolled behavior when the image is updated.",
+          "Message": "Specify a tag in the 'FROM' statement for image 'gcr.io/distroless/nodejs24-debian13'",
+          "Namespace": "builtin.dockerfile.DS001",
+          "Query": "data.builtin.dockerfile.DS001.deny",
+          "Resolution": "Add a tag to the image in the 'FROM' statement",
+          "Severity": "MEDIUM",
+          "PrimaryURL": "https://avd.aquasec.com/misconfig/ds-0001",
+          "References": [
+            "https://avd.aquasec.com/misconfig/ds-0001"
+          ],
+          "Status": "FAIL"
+        },
+        {
+          "Type": "Dockerfile Security Check",
+          "ID": "DS-0001",
+          "Title": "':latest' tag used",
+          "Description": "When using a 'FROM' statement you should use a specific tag to avoid uncontrolled behavior when the image is updated.",
+          "Message": "Specify a tag in the 'FROM' statement for image 'gcr.io/distroless/nodejs24-debian13'",
+          "Namespace": "builtin.dockerfile.DS001",
+          "Query": "data.builtin.dockerfile.DS001.deny",
+          "Resolution": "Add a tag to the image in the 'FROM' statement",
+          "Severity": "MEDIUM",
+          "PrimaryURL": "https://avd.aquasec.com/misconfig/ds-0001",
+          "References": [
+            "https://avd.aquasec.com/misconfig/ds-0001"
+          ],
+          "Status": "FAIL",
+          "CauseMetadata": {
+            "Provider": "Dockerfile",
+            "Service": "general",
+            "StartLine": 23,
+            "EndLine": 23,
+            "Code": {
+              "Lines": [
+                {
+                  "Number": 23,
+                  "Content": "FROM gcr.io/distroless/nodejs24-debian13",
+                  "IsCause": true,
+                  "Annotation": "",
+                  "Truncated": false,
+                  "FirstCause": true,
+                  "LastCause": true
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "Target": "terraform",
+      "Class": "config",
+      "Type": "terraform"
+    },
+    {
+      "Target": "config.py",
+      "Class": "secret",
+      "Secrets": [
+        {
+          "RuleID": "aws-access-key-id",
+          "Category": "AWS",
+          "Severity": "CRITICAL",
+          "Title": "AWS Access Key ID",
+          "StartLine": 1,
+          "EndLine": 1,
+          "Code": {
+            "Lines": [
+              {
+                "Number": 1,
+                "Content": "AWS_KEY = \"AKIAFAKEKEYFORTESTS1\""
+              }
+            ]
+          },
+          "Match": "AKIAFAKEKEYFORTESTS1",
+          "Offset": 21
+        }
+      ]
+    },
+    {
+      "Target": "infrastructure/key.tf",
+      "Class": "secret",
+      "Secrets": [
+        {
+          "RuleID": "private-key",
+          "Category": "AsymmetricPrivateKey",
+          "Severity": "HIGH",
+          "Title": "Asymmetric Private Key",
+          "StartLine": 171,
+          "EndLine": 171,
+          "Code": {
+            "Lines": []
+          },
+          "Match": "-----BEGIN RSA PRIVATE KEY-----FAKEKEYMATERIAL",
+          "Offset": 4209
+        },
+        {
+          "RuleID": "private-key",
+          "Category": "AsymmetricPrivateKey",
+          "Severity": "HIGH",
+          "Title": "Asymmetric Private Key",
+          "StartLine": 171,
+          "EndLine": 171,
+          "Code": {
+            "Lines": []
+          },
+          "Match": "-----BEGIN RSA PRIVATE KEY-----FAKEKEYMATERIAL",
+          "Offset": 4209
+        }
+      ]
+    }
+  ]
+}
