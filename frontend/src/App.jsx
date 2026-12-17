@@ -107,7 +107,7 @@ function App() {
             />
             <Route
               path="/findings/:findingId"
-              element={user ? <FindingDetails /> : signInRedirect}
+              element={user ? <FindingDetails key={location.pathname} /> : signInRedirect}
             />
             <Route
               path="/feedback"
