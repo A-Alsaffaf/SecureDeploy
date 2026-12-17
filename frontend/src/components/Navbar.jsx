@@ -1,5 +1,4 @@
-// Replaces the <nav> in base.html
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 
 function Navbar({ user, loading, handleLogout }) {
   return (
@@ -26,7 +25,7 @@ function Navbar({ user, loading, handleLogout }) {
       ) : (
         <>
           <Link to="/login">Login</Link>
-          <Link to="/signup">Signup</Link>
+          <Link to="/signup">SignUp</Link>
         </>
       )}
     </nav>

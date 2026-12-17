@@ -1,7 +1,3 @@
-// One shared axios instance for the whole app.
-// 1. Adds "Authorization: Bearer <access token>" to every request
-//    (replaces the session cookie Django used to send automatically)
-// 2. If the access token has expired (401), swaps the refresh token for a new pair once, then retries
 import axios from 'axios'
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api'
@@ -22,46 +18,47 @@ export const tokens = {
 const api = axios.create({ baseURL: API_URL })
 let refreshPromise = null
 
-api.interceptors.request.use((config) => {
+function addAuthToken(config) {
   if (tokens.access) config.headers.Authorization = `Bearer ${tokens.access}`
   return config
-})
+}
 
-api.interceptors.response.use(
-  (res) => res,
-  async (error) => {
-    const original = error.config
-    const authRequest = /^\/?auth\/(login|signup|google|refresh)\//.test(original?.url || '')
-    if (error.response?.status === 401 && original && !authRequest && !original._retried && tokens.refresh) {
-      original._retried = true
-      // A late 401 may belong to a token another request has already refreshed.
-      if (tokens.access && original.headers.Authorization !== `Bearer ${tokens.access}`) {
-        original.headers.Authorization = `Bearer ${tokens.access}`
-        return api(original)
-      }
+async function refreshAccessToken(refreshToken) {
+  try {
+    const response = await axios.post(`${API_URL}/auth/refresh/`, { refresh: refreshToken })
+    if (tokens.refresh !== refreshToken) throw new Error('The session changed during refresh.')
+    tokens.save(response.data)
+    return response.data.access
+  } catch (error) {
+    if (error.response?.status === 401 && tokens.refresh === refreshToken) tokens.clear()
+    throw error
+  } finally {
+    refreshPromise = null
+  }
+}
 
-      if (!refreshPromise) {
-        const refreshToken = tokens.refresh
-        refreshPromise = axios.post(`${API_URL}/auth/refresh/`, { refresh: refreshToken })
-          .then(({ data }) => {
-            if (tokens.refresh !== refreshToken) throw new Error('The session changed during refresh.')
-            tokens.save(data)
-            return data.access
-          })
-          .catch((refreshError) => {
-            if (refreshError.response?.status === 401 && tokens.refresh === refreshToken) tokens.clear()
-            throw refreshError
-          })
-          .finally(() => { refreshPromise = null })
-      }
+async function retryRequest(error) {
+  const original = error.config
+  const authRequest = /^\/?auth\/(login|signup|google|refresh)\//.test(original?.url || '')
+  if (error.response?.status !== 401 || !original || authRequest || original._retried || !tokens.refresh) {
+    throw error
+  }
 
-      // All failed requests wait for the same rotating refresh token exchange.
-      const access = await refreshPromise
-      original.headers.Authorization = `Bearer ${access}`
-      return api(original)
-    }
-    return Promise.reject(error)
-  },
-)
+  original._retried = true
+  // A different request may already have refreshed this token.
+  if (tokens.access && original.headers.Authorization !== `Bearer ${tokens.access}`) {
+    original.headers.Authorization = `Bearer ${tokens.access}`
+    return api(original)
+  }
+
+  // Requests that fail together share one refresh request.
+  if (!refreshPromise) refreshPromise = refreshAccessToken(tokens.refresh)
+  const access = await refreshPromise
+  original.headers.Authorization = `Bearer ${access}`
+  return api(original)
+}
+
+api.interceptors.request.use(addAuthToken)
+api.interceptors.response.use((response) => response, retryRequest)
 
 export default api

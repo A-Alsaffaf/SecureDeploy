@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { getAllFeedback } from '../../services/feedbackService'
-import FeedbackReviewItem from '../../components/feedback/FeedbackReviewItem'
+import { fetchAllFeedback } from '../../services/FeedbackServices'
+import FeedbackReviewItem from '../../components/FeedbackReviewItem'
 import ErrorList from '../../components/ErrorList'
 
-function FeedbackReviewPage() {
+function FeedbackReview() {
   const [feedback, setFeedback] = useState([])
   const [loading, setLoading] = useState(true)
   const [errors, setErrors] = useState(null)
@@ -13,9 +13,9 @@ function FeedbackReviewPage() {
     let active = true
     setLoading(true)
     setErrors(null)
-    async function loadFeedback() {
+    async function getFeedback() {
       try {
-        const data = await getAllFeedback()
+        const data = await fetchAllFeedback()
         if (active) setFeedback(data)
       } catch (error) {
         if (active) setErrors(error.response?.data || 'Unable to load feedback. Please try again.')
@@ -23,8 +23,10 @@ function FeedbackReviewPage() {
         if (active) setLoading(false)
       }
     }
-    loadFeedback()
-    return () => { active = false }
+    getFeedback()
+    return () => {
+      active = false
+    }
   }, [reload])
 
   return (
@@ -44,4 +46,4 @@ function FeedbackReviewPage() {
   )
 }
 
-export default FeedbackReviewPage
+export default FeedbackReview

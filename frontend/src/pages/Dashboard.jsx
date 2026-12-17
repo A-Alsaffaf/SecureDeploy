@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { getDashboard } from '../services/dashboardService'
+import { Link } from 'react-router'
+import { fetchDashboard } from '../services/DashboardServices'
+import { fetchAllProjects } from '../services/ProjectServices'
+import { fetchAllScans } from '../services/ScanServices'
 import ErrorList from '../components/ErrorList'
-import ThreatPulse from '../components/dashboard/ThreatPulse'
+import ThreatPulse from '../components/ThreatPulse'
 
 function Dashboard({ user }) {
   const [dashboard, setDashboard] = useState(null)
@@ -15,10 +17,14 @@ function Dashboard({ user }) {
     setLoading(true)
     setErrors(null)
 
-    async function loadDashboard() {
+    async function getDashboard() {
       try {
-        const data = await getDashboard()
-        if (active) setDashboard(data)
+        const [response, projects, scans] = await Promise.all([
+          fetchDashboard(),
+          fetchAllProjects(),
+          fetchAllScans(),
+        ])
+        if (active) setDashboard({ message: response.message, projects, scans })
       } catch (error) {
         if (active) setErrors(error.response?.data || 'Unable to load your dashboard. Please try again.')
       } finally {
@@ -26,8 +32,10 @@ function Dashboard({ user }) {
       }
     }
 
-    loadDashboard()
-    return () => { active = false }
+    getDashboard()
+    return () => {
+      active = false
+    }
   }, [user.id, reload])
 
   if (loading) return <p role="status">Loading your dashboard...</p>
