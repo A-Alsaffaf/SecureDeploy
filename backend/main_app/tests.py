@@ -34,7 +34,7 @@ import requests
 from django.conf import settings
 from docker.errors import APIError, DockerException, ImageNotFound
 from .finding_store import save_findings
-from .parsers import parse_semgrep
+from .parsers import parse_semgrep, parse_trivy
 from .tool_runner import (
     ToolError,
     ToolRunResult,
@@ -2323,11 +2323,11 @@ class RunScanWiringTests(ScanEnvMixin, TestCase):
         self.assertEqual(set(scan.tool_runs['tools']), {'semgrep'})
 
     def test_enabled_tool_without_runner_is_skipped_and_scan_fails_if_alone(self):
-        self.make_rule(tool='trivy', level='advanced', min_severity='info')
+        self.make_rule(tool='nuclei', level='advanced', min_severity='info')
         scan = self.run_new_scan('advanced')
         self.assertEqual(scan.status, 'failed')
         self.assertEqual(scan.error, 'No scan tool is available for this level.')
-        self.assertEqual(scan.tool_runs['tools']['trivy']['status'], 'skipped: no runner yet')
+        self.assertEqual(scan.tool_runs['tools']['nuclei']['status'], 'skipped: no runner yet')
         self.assertWorkspaceGone(scan)
 
     def test_completed_scan_keeps_the_skipped_entry(self):
@@ -2490,3 +2490,168 @@ class PdfMarkdownTests(TestCase):
         with patch("main_app.reports.Paragraph", wraps=Paragraph) as paragraph:
             self.build("Summary", "")
         self.assertNotIn("AI explanation", [c.args[0] for c in paragraph.call_args_list])
+
+
+TRIVY_FIXTURE = Path(__file__).resolve().parent / 'fixtures' / 'trivy_sample.json'
+FINDING_KEYS = {'tool', 'rule_id', 'title', 'severity', 'cwe', 'cwes', 'cve', 'file', 'line', 'description'}
+
+
+def trivy_vuln(**over):
+    vuln = {'VulnerabilityID': 'CVE-2023-46233', 'PkgName': 'crypto-js', 'InstalledVersion': '3.3.0',
+            'FixedVersion': '4.2.0', 'Title': 'crypto-js: weak PBKDF2', 'Description': 'PBKDF2 is weak.',
+            'Severity': 'CRITICAL', 'CweIDs': ['CWE-328', 'CWE-916']}
+    vuln.update(over)
+    return vuln
+
+
+class TrivyParserTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def parse_data(self, data):
+        path = Path(self.tmp.name) / 'trivy.json'
+        path.write_text(json.dumps(data))
+        return parse_trivy(path)
+
+    def parse(self, results):
+        return self.parse_data({'Results': results})
+
+    def vulns(self, *vulns):
+        return self.parse([{'Target': 'package-lock.json', 'Vulnerabilities': list(vulns)}])
+
+    def test_fixture_gives_eleven_findings(self):
+        findings, errors = parse_trivy(TRIVY_FIXTURE)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(findings), 11)
+        self.assertEqual({f['tool'] for f in findings}, {'trivy'})
+        for finding in findings:
+            self.assertEqual(set(finding), FINDING_KEYS)
+
+    def test_fixture_secrets_are_never_copied(self):
+        blob = json.dumps(parse_trivy(TRIVY_FIXTURE))
+        for value in ('AKIAFAKEKEYFORTESTS1', 'FAKEKEYMATERIAL'):
+            self.assertNotIn(value, blob)
+
+    def test_cve_finding_fields(self):
+        findings, errors = self.vulns(trivy_vuln())
+        self.assertEqual(errors, [])
+        self.assertEqual(findings, [{
+            'tool': 'trivy', 'rule_id': 'CVE-2023-46233', 'title': 'crypto-js: weak PBKDF2',
+            'severity': 'critical', 'cwe': 'CWE-328', 'cwes': ['CWE-328', 'CWE-916'],
+            'cve': 'CVE-2023-46233', 'file': 'package-lock.json', 'line': None,
+            'description': 'crypto-js@3.3.0 is affected. Fixed in 4.2.0. PBKDF2 is weak.'}])
+
+    def test_all_five_severity_labels(self):
+        labels = {'CRITICAL': 'critical', 'HIGH': 'high', 'MEDIUM': 'medium', 'LOW': 'low', 'UNKNOWN': 'info'}
+        findings, _ = self.vulns(*[trivy_vuln(VulnerabilityID=f'CVE-2020-{i}', Severity=label)
+                                   for i, label in enumerate(labels)])
+        self.assertEqual([f['severity'] for f in findings], list(labels.values()))
+
+    def test_only_cve_and_ghsa_ids_go_into_cve(self):
+        findings, _ = self.vulns(trivy_vuln(VulnerabilityID='NSWG-ECO-428'),
+                                 trivy_vuln(VulnerabilityID='GHSA-abcd-efgh-ijkl'),
+                                 trivy_vuln(VulnerabilityID='CVE-' + '1' * 40))
+        self.assertEqual((findings[0]['rule_id'], findings[0]['cve']), ('NSWG-ECO-428', ''))
+        self.assertEqual(findings[1]['cve'], 'GHSA-abcd-efgh-ijkl')
+        self.assertEqual(len(findings[2]['cve']), 30)
+
+    def test_same_cve_in_two_versions_stays_two_rows(self):
+        findings, _ = self.vulns(trivy_vuln(InstalledVersion='0.1.0'), trivy_vuln(InstalledVersion='0.4.0'),
+                                 trivy_vuln(InstalledVersion='0.4.0'))
+        self.assertEqual(len(findings), 2)
+
+    def test_no_fixed_version(self):
+        findings, _ = self.vulns(trivy_vuln(FixedVersion=None))
+        self.assertIn('No fix available.', findings[0]['description'])
+
+    def test_only_failed_misconfigs_with_their_line(self):
+        def misconfig(rule, status, **over):
+            m = {'ID': rule, 'Title': 'latest tag', 'Message': 'Pin the tag', 'Resolution': 'Add a tag',
+                 'Severity': 'MEDIUM', 'Status': status, 'CauseMetadata': {'StartLine': 3}}
+            m.update(over)
+            return m
+        findings, errors = self.parse([{'Target': '/src/target/Dockerfile', 'Misconfigurations': [
+            misconfig('DS-0001', 'FAIL'), misconfig('DS-0001', 'FAIL'), misconfig('DS-0002', 'PASS'),
+            misconfig('DS-0003', 'FAIL', CauseMetadata=None)]}])
+        self.assertEqual(errors, [])
+        self.assertEqual([(f['rule_id'], f['line']) for f in findings], [('DS-0001', 3), ('DS-0003', None)])
+        self.assertEqual(findings[0]['file'], 'Dockerfile')
+        self.assertEqual(findings[0]['description'], 'Pin the tag Fix: Add a tag')
+        self.assertEqual((findings[0]['cwes'], findings[0]['cve']), ([], ''))
+
+    def test_secret_value_is_never_copied(self):
+        secret = {'RuleID': 'aws-access-key-id', 'Title': 'AWS Access Key ID', 'Severity': 'CRITICAL',
+                  'StartLine': 1, 'Match': 'AKIAREALLOOKINGKEY12',
+                  'Code': {'Lines': [{'Content': 'KEY = "AKIAREALLOOKINGKEY12"'}]}}
+        findings, errors = self.parse([{'Target': 'config.py', 'Secrets': [secret, secret]}])
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]['rule_id'], 'secret.aws-access-key-id')
+        self.assertEqual(findings[0]['title'], 'Exposed secret: AWS Access Key ID')
+        self.assertEqual(findings[0]['severity'], 'critical')
+        self.assertEqual(findings[0]['cwes'], ['CWE-798'])
+        self.assertNotIn('AKIAREALLOOKINGKEY12', json.dumps([findings, errors]))
+
+    def test_empty_output(self):
+        for data in ({}, {'Results': []}, {'Results': None}, {'Results': [{'Target': 'terraform'}]}):
+            self.assertEqual(self.parse_data(data), ([], []))
+
+
+class TrivyParserHostileTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def parse(self, results):
+        path = Path(self.tmp.name) / 'trivy.json'
+        path.write_text(json.dumps({'Results': results}))
+        return parse_trivy(path)
+
+    def test_malformed_items_add_errors_and_parsing_goes_on(self):
+        findings, errors = self.parse([{'Target': 'package-lock.json', 'Vulnerabilities': [
+            'not an object', {'Severity': 'HIGH'}, trivy_vuln()]}])
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(errors, [{'type': 'MalformedResult', 'path': 'package-lock.json',
+                                   'message': 'The Trivy result could not be parsed.'}] * 2)
+
+    def test_bad_blocks_and_targets_become_errors(self):
+        findings, errors = self.parse(['not a block',
+                                       {'Target': '../../etc/passwd', 'Vulnerabilities': [trivy_vuln()]},
+                                       {'Target': '/etc/passwd', 'Vulnerabilities': [trivy_vuln()]},
+                                       {'Target': 'C:/Windows/x', 'Secrets': [{'RuleID': 'x'}]}])
+        self.assertEqual(findings, [])
+        self.assertEqual([e['type'] for e in errors], ['MalformedResult'] * 4)
+        self.assertEqual({e['path'] for e in errors}, {''})
+
+    def test_long_text_and_nul_are_clipped(self):
+        vuln = trivy_vuln(VulnerabilityID='CVE-\x00' + 'A' * 400, Title='T\x00' + 'x' * 400,
+                          Description='d' * 5000)
+        findings, _ = self.parse([{'Target': 'a/' + 'b' * 600, 'Vulnerabilities': [vuln]}])
+        f = findings[0]
+        self.assertEqual([len(f[k]) for k in ('rule_id', 'title', 'file', 'description', 'cve')],
+                         [255, 255, 500, 1000, 30])
+        self.assertNotIn('\x00', ''.join(str(value) for value in f.values()))
+
+    def test_odd_field_types_do_not_crash(self):
+        findings, errors = self.parse([{
+            'Target': 'x.lock',
+            'Vulnerabilities': [trivy_vuln(Severity=5, CweIDs='CWE-79', Title=None, PkgName=['x'],
+                                           FixedVersion={'a': 1})],
+            'Misconfigurations': [{'ID': 'DS-1', 'Status': 'FAIL', 'CauseMetadata': {'StartLine': 99999999999}}],
+            'Secrets': [{'RuleID': 'k', 'StartLine': True}]}])
+        self.assertEqual(errors, [])
+        self.assertEqual([(f['rule_id'], f['severity'], f['line']) for f in findings],
+                         [('CVE-2023-46233', 'info', None), ('DS-1', 'info', None), ('secret.k', 'high', None)])
+        self.assertEqual(findings[0]['title'], 'CVE-2023-46233')
+        self.assertEqual(findings[0]['cwes'], ['CWE-79'])
+
+    def test_too_many_errors_are_capped(self):
+        _, errors = self.parse([{'Target': 'a.lock', 'Vulnerabilities': ['bad'] * 250}])
+        self.assertEqual(len(errors), 201)
+        self.assertEqual(errors[-1]['type'], 'TooManyErrors')
+
+    def test_invalid_json_raises_tool_error(self):
+        path = Path(self.tmp.name) / 'trivy.json'
+        path.write_text('not json')
+        with self.assertRaises(ToolError):
+            parse_trivy(path)
