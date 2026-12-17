@@ -36,7 +36,7 @@ from django.conf import settings
 from docker.errors import APIError, DockerException, ImageNotFound
 from .finding_store import save_findings
 from .scoring import compute_score
-from .parsers import parse_semgrep
+from .parsers import parse_clamav, parse_semgrep
 from .tool_runner import (
     ToolError,
     ToolRunResult,
@@ -2439,12 +2439,12 @@ class ScanFailureTests(ScanEnvMixin, TestCase):
         self.assertWorkspaceGone(scan)
 
     def test_every_attempted_tool_failing_fails_the_scan(self):
-        self.make_rule(tool='clamav')   # no parser: skipped, so not attempted
+        self.make_rule(tool='nuclei')   # no parser: skipped, so not attempted
         scan = self.scan_with({'semgrep': EXIT_FAILED, 'trivy': TIMED_OUT})
         self.assertEqual(scan.status, 'failed')
         self.assertEqual(scan.error, EXIT_FAILED.error_message + ' Also: trivy timed out (SD-TOOL-TIMEOUT).')
         tools = scan.tool_runs['tools']
-        self.assertEqual([tools[t]['status'] for t in ('clamav', 'semgrep', 'trivy')],
+        self.assertEqual([tools[t]['status'] for t in ('nuclei', 'semgrep', 'trivy')],
                          ['skipped', 'failed', 'timed_out'])
         self.assertEqual(Finding.objects.filter(scan=scan).count(), 0)
         self.assertWorkspaceGone(scan)
@@ -2690,3 +2690,112 @@ class PdfMarkdownTests(TestCase):
         with patch("main_app.reports.Paragraph", wraps=Paragraph) as paragraph:
             self.build("Summary", "")
         self.assertNotIn("AI explanation", [c.args[0] for c in paragraph.call_args_list])
+
+
+CLAMAV_FIXTURE = Path(__file__).resolve().parent / 'fixtures' / 'clamav_sample.txt'
+CLAMAV_SUMMARY_BLOCK = ('\n----------- SCAN SUMMARY -----------\nKnown viruses: 3628222\n'
+                        'Scanned files: 2\nInfected files: 1\n')
+
+
+class ClamAVParserTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def parse_text(self, text):
+        path = Path(self.tmp.name) / 'clamav.log'
+        path.write_bytes(text.encode('utf-8') if isinstance(text, str) else text)
+        return parse_clamav(path)
+
+    def test_fixture_gives_two_findings(self):
+        findings, errors = parse_clamav(CLAMAV_FIXTURE)
+        self.assertEqual(errors, [])
+        self.assertEqual([f['file'] for f in findings], ['eicar.txt', 'sub dir/second file.exe'])
+
+    def test_one_infected_file(self):
+        findings, errors = self.parse_text('/src/target/eicar.txt: Eicar-Signature FOUND\n' + CLAMAV_SUMMARY_BLOCK)
+        self.assertEqual(errors, [])
+        self.assertEqual(findings, [{
+            'tool': 'clamav', 'rule_id': 'clamav.Eicar-Signature', 'title': 'Malware detected: Eicar-Signature',
+            'severity': 'critical', 'cwe': 'CWE-506', 'cwes': ['CWE-506'], 'cve': '',
+            'file': 'eicar.txt', 'line': None,
+            'description': 'ClamAV detected a known malware signature in this file.'}])
+
+    def test_no_infected_files(self):
+        self.assertEqual(self.parse_text('LibClamAV Warning: old database\n' + CLAMAV_SUMMARY_BLOCK), ([], []))
+        self.assertEqual(self.parse_text(''), ([], []))
+
+    def test_several_infected_files_and_duplicates(self):
+        findings, _ = self.parse_text('/src/target/a.exe: Win.Trojan.A FOUND\n'
+                                      '/src/target/b/c.js: Js.Malware.B FOUND\n'
+                                      '/src/target/a.exe: Win.Trojan.A FOUND\n'
+                                      '/src/target/a.exe: Win.Other.C FOUND\n')
+        self.assertEqual([(f['file'], f['rule_id']) for f in findings],
+                         [('a.exe', 'clamav.Win.Trojan.A'), ('b/c.js', 'clamav.Js.Malware.B'),
+                          ('a.exe', 'clamav.Win.Other.C')])
+
+    def test_summary_block_is_never_parsed(self):
+        findings, errors = self.parse_text(CLAMAV_SUMMARY_BLOCK + '/src/target/x: Late.Sig FOUND\nnonsense\n')
+        self.assertEqual((findings, errors), ([], []))
+
+
+class ClamAVParserHostileTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def parse_text(self, text):
+        path = Path(self.tmp.name) / 'clamav.log'
+        path.write_bytes(text.encode('utf-8') if isinstance(text, str) else text)
+        return parse_clamav(path)
+
+    def test_malformed_line_is_an_error_and_parsing_goes_on(self):
+        findings, errors = self.parse_text('garbage /src/target/secret.txt line\n'
+                                           '/src/target/eicar.txt: Eicar-Signature FOUND\n')
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(errors, [{'type': 'MalformedLine', 'path': '',
+                                   'message': 'A line of the ClamAV output could not be parsed.'}])
+
+    def test_tool_error_lines_have_a_fixed_message(self):
+        findings, errors = self.parse_text("/src/target/private.key: Access denied. ERROR\n"
+                                           "WARNING: /src/target/x: Can't open file\n")
+        self.assertEqual(findings, [])
+        self.assertEqual([e['type'] for e in errors], ['ClamAVError'] * 2)
+        self.assertNotIn('private.key', json.dumps(errors))
+
+    def test_paths_outside_the_project_become_errors(self):
+        findings, errors = self.parse_text('/src/target/../../etc/passwd: Evil.Sig FOUND\n'
+                                           '/etc/shadow: Evil.Sig FOUND\n'
+                                           '../x: Evil.Sig FOUND\n')
+        self.assertEqual(findings, [])
+        self.assertEqual([e['type'] for e in errors], ['MalformedLine'] * 3)
+        self.assertNotIn('etc', json.dumps(errors))
+
+    def test_tricky_file_names(self):
+        findings, errors = self.parse_text('/src/target/evil: Fake FOUND: Real.Sig FOUND\n'
+                                           '/src/target/ERROR.txt: Eicar-Signature FOUND\n'
+                                           '/src/target/' + 'n' * 700 + ': Long.Sig FOUND\n')
+        self.assertEqual(errors, [])
+        self.assertEqual([f['rule_id'] for f in findings],
+                         ['clamav.Real.Sig', 'clamav.Eicar-Signature', 'clamav.Long.Sig'])
+        self.assertEqual(findings[0]['file'], 'evil: Fake FOUND')
+        self.assertEqual(len(findings[2]['file']), 500)
+
+    def test_long_signature_and_nul_are_clipped(self):
+        findings, _ = self.parse_text(b'/src/target/a\x00b.txt: ' + b'S' * 400 + b' FOUND\n')
+        f = findings[0]
+        self.assertEqual((f['file'], len(f['rule_id']), len(f['title'])), ('ab.txt', 255, 255))
+
+    @override_settings(MAX_TOOL_OUTPUT_LINE_BYTES=100)
+    def test_line_too_long_is_kept_as_its_own_type(self):
+        findings, errors = self.parse_text('/src/target/' + 'x' * 200 + ': Sig FOUND\n'
+                                           '/src/target/ok.txt: Sig FOUND\n')
+        self.assertEqual([f['file'] for f in findings], ['ok.txt'])
+        self.assertEqual([e['type'] for e in errors], ['LineTooLong'])
+
+    @override_settings(MAX_TOOL_OUTPUT_LINES=250)
+    def test_too_many_lines_survives_the_error_cap(self):
+        findings, errors = self.parse_text('bad\n' * 251)
+        self.assertEqual(findings, [])
+        self.assertEqual(len(errors), 201)
+        self.assertEqual((errors[0]['type'], errors[-1]['type']), ('TooManyLines', 'TooManyErrors'))
