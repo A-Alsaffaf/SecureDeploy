@@ -1,6 +1,11 @@
 # AI integration
 
 The FAQ uses POST /api/ai/faq/ with {"question": "..."}.
+An optional `history` array supplies up to four recent `{question, answer}`
+exchanges for follow-ups. Prior questions are limited to 1,000 characters and
+answers to 4,000. Context is validated, used only for that request, and not saved.
+The product prompt treats history as untrusted and tells the assistant to act
+on accepted offers rather than repeating the offer.
 The private explainer uses POST /api/findings/<id>/explain/ with {} for a
 saved explanation, or {"question": "..."} for a fresh follow-up.
 Private requests require the existing Bearer access token.

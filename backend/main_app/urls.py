@@ -25,8 +25,10 @@ urlpatterns = [
     path('scans/<int:scan_id>/findings/', views.FindingViewSet.as_view({'get': 'list'}), name='finding-list'),
     path('findings/<int:pk>/', views.FindingViewSet.as_view({'get': 'retrieve', 'put': 'update'}), name='finding-detail'),
     path('feedback/submit/', views.FeedbackCreateView.as_view()),
+    path('feedback/mine/', views.MyFeedbackListView.as_view(), name='my-feedback'),
     path('feedback/', views.FeedbackListView.as_view()),
     path('feedback/<int:pk>/', views.FeedbackUpdateView.as_view()), 
     path('projects/',views.ProjectListCreateView.as_view(),name='project-list-create'),
+    path('projects/<int:pk>/', views.ProjectDetailView.as_view(), name='project-detail'),
 
 ]
