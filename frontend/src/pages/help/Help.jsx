@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { askQuestion } from '../../services/helpService'
+import { askQuestion } from '../../services/HelpServices'
 import ErrorList from '../../components/ErrorList'
 
-function HelpPage() {
+function Help() {
   const [formData, setFormData] = useState({ question: '' })
   const [messages, setMessages] = useState([])
   const [submitting, setSubmitting] = useState(false)
@@ -85,9 +85,18 @@ function HelpPage() {
 
       <ErrorList errors={errors} />
       <form onSubmit={handleSubmit}>
-        <label>Your question
-          <textarea name="question" value={formData.question} onChange={handleChange} maxLength={1000} required disabled={submitting} />
-        </label>
+        <div>
+          <label htmlFor="question">Your question</label>
+          <textarea
+            id="question"
+            name="question"
+            value={formData.question}
+            onChange={handleChange}
+            maxLength={1000}
+            required
+            disabled={submitting}
+          />
+        </div>
         <button type="submit" disabled={submitting || !formData.question.trim()}>{submitting ? 'Sending...' : 'Send question'}</button>{' '}
         <button type="button" onClick={handleClear} disabled={submitting}>Clear chat</button>
       </form>
@@ -95,4 +104,4 @@ function HelpPage() {
   )
 }
 
-export default HelpPage
+export default Help

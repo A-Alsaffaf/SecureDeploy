@@ -1,4 +1,4 @@
-function AnalyticsPage() {
+function AdminDashboard() {
   return (
     <section>
       <h1>Admin dashboard</h1>
@@ -7,4 +7,4 @@ function AnalyticsPage() {
   )
 }
 
-export default AnalyticsPage
+export default AdminDashboard

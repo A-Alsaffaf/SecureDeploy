@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
-import { getProjectById } from '../../services/projectService'
-import { getScansByProjectId } from '../../services/scanService'
+import { Link, useParams } from 'react-router'
+import { fetchOneProject } from '../../services/ProjectServices'
+import { fetchProjectScans } from '../../services/ScanServices'
 import ErrorList from '../../components/ErrorList'
-import ScoreTrend from '../../components/projects/ScoreTrend'
+import ScoreTrend from '../../components/ScoreTrend'
 
-function ProjectDetailPage() {
-  const { id } = useParams()
+function ProjectDetails() {
+  const { projectId } = useParams()
   const [project, setProject] = useState(null)
   const [scans, setScans] = useState([])
   const [loading, setLoading] = useState(true)
@@ -20,11 +20,11 @@ function ProjectDetailPage() {
     setProject(null)
     setScans([])
 
-    async function loadProject() {
+    async function getProject() {
       try {
         const [projectData, scanData] = await Promise.all([
-          getProjectById(id),
-          getScansByProjectId(id),
+          fetchOneProject(projectId),
+          fetchProjectScans(projectId),
         ])
         if (active) {
           setProject(projectData)
@@ -37,9 +37,11 @@ function ProjectDetailPage() {
       }
     }
 
-    loadProject()
-    return () => { active = false }
-  }, [id, reload])
+    getProject()
+    return () => {
+      active = false
+    }
+  }, [projectId, reload])
 
   if (loading) return <p role="status">Loading project and scan history...</p>
   if (errors) {
@@ -98,4 +100,4 @@ function ProjectDetailPage() {
   )
 }
 
-export default ProjectDetailPage
+export default ProjectDetails

@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
-import { getFindingById, updateFindingStatus, explainFinding } from '../../services/findingService'
+import { Link, useParams } from 'react-router'
+import { fetchOneFinding, updateFindingStatus, explainFinding } from '../../services/FindingServices'
 import ErrorList from '../../components/ErrorList'
 
-function FindingDetailPage() {
-  const { id } = useParams()
+function FindingDetails() {
+  const { findingId } = useParams()
   const [finding, setFinding] = useState(null)
   const [formData, setFormData] = useState({ status: 'open' })
   const [loading, setLoading] = useState(true)
@@ -25,9 +25,9 @@ function FindingDetailPage() {
     setExplanationErrors(null)
     setMessage('')
 
-    async function loadFinding() {
+    async function getFinding() {
       try {
-        const data = await getFindingById(id)
+        const data = await fetchOneFinding(findingId)
         if (active) {
           setFinding(data)
           setFormData({ status: data.status })
@@ -39,9 +39,11 @@ function FindingDetailPage() {
       }
     }
 
-    loadFinding()
-    return () => { active = false }
-  }, [id, reload])
+    getFinding()
+    return () => {
+      active = false
+    }
+  }, [findingId, reload])
 
   function handleChange(event) {
     setStatusErrors(null)
@@ -56,7 +58,7 @@ function FindingDetailPage() {
     setStatusErrors(null)
     setMessage('')
     try {
-      const data = await updateFindingStatus(id, formData.status)
+      const data = await updateFindingStatus(findingId, formData.status)
       setFinding((currentFinding) => ({ ...currentFinding, status: data.status }))
       setMessage('Finding status saved.')
     } catch (error) {
@@ -71,7 +73,7 @@ function FindingDetailPage() {
     setExplaining(true)
     setExplanationErrors(null)
     try {
-      const data = await explainFinding(id)
+      const data = await explainFinding(findingId)
       setFinding((currentFinding) => ({ ...currentFinding, ai_explanation: data.answer }))
     } catch (error) {
       setExplanationErrors(error.response?.status === 404 ? 'Finding not found.' : error.response?.data || 'Unable to explain this finding. Please try again.')
@@ -117,14 +119,21 @@ function FindingDetailPage() {
         <ErrorList errors={statusErrors} />
         {message && <p role="status">{message}</p>}
         <form onSubmit={handleSubmit}>
-          <label>Status
-            <select name="status" value={formData.status} onChange={handleChange} disabled={submitting}>
+          <div>
+            <label htmlFor="status">Status</label>
+            <select
+              id="status"
+              name="status"
+              value={formData.status}
+              onChange={handleChange}
+              disabled={submitting}
+            >
               <option value="open">Open</option>
               <option value="fixed">Fixed</option>
               <option value="false_positive">False positive</option>
               <option value="accepted_risk">Accepted risk</option>
             </select>
-          </label>
+          </div>
           <button type="submit" disabled={submitting || formData.status === finding.status}>{submitting ? 'Saving...' : 'Save status'}</button>
         </form>
       </section>
@@ -144,4 +153,4 @@ function FindingDetailPage() {
   )
 }
 
-export default FindingDetailPage
+export default FindingDetails
