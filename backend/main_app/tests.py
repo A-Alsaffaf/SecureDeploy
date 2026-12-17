@@ -35,6 +35,7 @@ import requests
 from django.conf import settings
 from docker.errors import APIError, DockerException, ImageNotFound
 from .finding_store import save_findings
+from .scoring import compute_score
 from .parsers import parse_semgrep
 from .tool_runner import (
     ToolError,
@@ -2502,6 +2503,19 @@ class ScanFailureTests(ScanEnvMixin, TestCase):
             self.scan_with({})
         self.assertEqual(cleanup.call_count, 1)
 
+    def test_completed_scan_gets_a_score(self):
+        scan = self.scan_with({})
+        self.assertEqual((scan.status, scan.score), ('completed', 89))   # 2 high, 2 medium
+
+    def test_partial_scan_gets_a_score(self):
+        scan = self.scan_with({'trivy': EXIT_FAILED})
+        self.assertEqual((scan.status, scan.score), ('partial', 89))
+
+    def test_failed_scan_has_no_score(self):
+        scan = self.scan_with({'semgrep': EXIT_FAILED})
+        self.assertEqual(scan.status, 'failed')
+        self.assertIsNone(scan.score)
+
     def test_errors_and_messages_hold_no_paths_or_user_code(self):
         def bad_parser(path):
             raise ToolError('SD-TOOL-OUTPUT-JSON', 'The tool result is not valid JSON.')
@@ -2512,6 +2526,40 @@ class ScanFailureTests(ScanEnvMixin, TestCase):
         for text in texts:
             for secret in (settings.SCAN_WORKSPACE, settings.MEDIA_ROOT, 'print(1)', 'demo.zip'):
                 self.assertNotIn(secret, text)
+
+
+class ScoringTests(SimpleTestCase):
+    def test_clean_scan_scores_100(self):
+        self.assertEqual(compute_score({}), 100)
+        self.assertEqual(compute_score({'info': 50, 'weird': 9}), 100)   # not counted
+
+    def test_example_scores(self):
+        for counts, expected in (
+                ({'high': 2, 'medium': 2}, 89),                                  # Semgrep fixture
+                ({'critical': 4, 'high': 3, 'medium': 5, 'low': 1, 'info': 1}, 56),   # Trivy fixture
+                ({'high': 7}, 81),                                               # TruffleHog (assumed high)
+                ({'critical': 2}, 82),                                           # ClamAV EICAR (assumed critical)
+                ({'critical': 32, 'high': 76, 'medium': 46, 'low': 3}, 24)):     # Juice-Shop-like
+            with self.subTest(counts=counts):
+                self.assertEqual(compute_score(counts), expected)
+
+    def test_any_counted_finding_scores_below_100_and_worse_severities_cost_more(self):
+        scores = [compute_score({s: 1}) for s in ('critical', 'high', 'medium', 'low')]
+        self.assertEqual(scores, sorted(scores))
+        self.assertEqual(len(set(scores)), 4)
+        self.assertLess(scores[-1], 100)
+
+    def test_more_findings_never_raise_the_score(self):
+        for severity in ('critical', 'high', 'medium', 'low'):
+            scores = [compute_score({severity: n, 'high': 3}) for n in range(0, 300)]
+            self.assertEqual(scores, sorted(scores, reverse=True), severity)
+
+    def test_always_an_int_between_0_and_100(self):
+        for n in (0, 1, 7, 100, 10 ** 6):
+            score = compute_score({s: n for s in ('critical', 'high', 'medium', 'low')})
+            self.assertIsInstance(score, int)
+            self.assertTrue(0 <= score <= 100)
+        self.assertEqual(compute_score({s: 10 ** 6 for s in ('critical', 'high', 'medium', 'low')}), 20)
 
 
 class WorkerStartCleanupTests(SimpleTestCase):

@@ -320,6 +320,23 @@ Each scan has at most one report (`reports.scan_id` is unique).
 - Review feedback and mark it new, reviewed, or resolved
 - Enable or disable scan rules and set their config, timeout, and minimum severity for each level
 
+## Security score
+
+Completed and partial scans get a score from 0 to 100; failed scans have none. Each severity takes a penalty that grows with the number of findings and levels off at a cap:
+
+    penalty = cap × (1 − e^(−count / k))
+    score   = 100 − sum of penalties, rounded down
+
+| Severity | Cap | k |
+| --- | --- | --- |
+| Critical | 35 | 3 |
+| High | 25 | 5 |
+| Medium | 15 | 10 |
+| Low | 5 | 20 |
+| Info | 0 | – |
+
+The caps add up to 80, so the lowest possible score is 20. Only a scan with no counted findings scores 100. Examples: 2 high + 2 medium → 89; 4 critical, 3 high, 5 medium, 1 low → 56; 32 critical, 76 high, 46 medium, 3 low → 24.
+
 ## AI data and limits
 
 Finding explanations send a redacted copy of the finding ID, tool, rule ID,
