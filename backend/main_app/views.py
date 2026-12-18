@@ -9,11 +9,16 @@ auth.urls LogoutView     ->  LogoutView                   ->  POST /api/auth/log
 dashboard() (@login_required) -> DashboardView           ->  GET  /api/dashboard/
 {{ user }} in templates  ->  me()                         ->  GET  /api/auth/me/
 """
+from datetime import datetime, time, timedelta
+
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
+from django.db.models import Avg, Count, Q
+from django.db.models.functions import TruncDate
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
@@ -422,3 +427,49 @@ class FeedbackUpdateView(generics.UpdateAPIView):
     serializer_class = FeedbackAdminUpdateSerializer
     permission_classes = [permissions.IsAdminUser]
     http_method_names = ['put', 'options']
+
+
+class AdminAnalyticsOverviewView(APIView):
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request):
+        scan_statuses = [value for value, label in Scan._meta.get_field('status').choices]
+        severities = [value for value, label in Finding._meta.get_field('severity').choices]
+
+        scan_counts = Scan.objects.aggregate(
+            total=Count('id'),
+            **{value: Count('id', filter=Q(status=value)) for value in scan_statuses},
+        )
+        finding_counts = Finding.objects.aggregate(
+            **{value: Count('id', filter=Q(severity=value)) for value in severities},
+        )
+        rating = Feedback.objects.filter(type='rating').aggregate(average=Avg('stars'))
+
+        today = timezone.localdate()
+        first_day = today - timedelta(days=29)
+        current_timezone = timezone.get_current_timezone()
+        start = timezone.make_aware(datetime.combine(first_day, time.min), current_timezone)
+        end = timezone.make_aware(datetime.combine(today + timedelta(days=1), time.min), current_timezone)
+        daily_counts = (
+            Scan.objects.filter(created_at__gte=start, created_at__lt=end)
+            .order_by()
+            .annotate(day=TruncDate('created_at', tzinfo=current_timezone))
+            .values('day')
+            .annotate(count=Count('id'))
+            .order_by('day')
+        )
+        counts_by_day = {row['day']: row['count'] for row in daily_counts}
+        scans_per_day = []
+        for offset in range(30):
+            day = first_day + timedelta(days=offset)
+            scans_per_day.append({'date': day.isoformat(), 'count': counts_by_day.get(day, 0)})
+
+        return Response({
+            'total_users': User.objects.count(),
+            'total_projects': Project.objects.count(),
+            'total_scans': scan_counts['total'],
+            'scans_by_status': {value: scan_counts[value] for value in scan_statuses},
+            'findings_by_severity': finding_counts,
+            'average_feedback_rating': rating['average'] if rating['average'] is not None else 0,
+            'scans_per_day': scans_per_day,
+        })

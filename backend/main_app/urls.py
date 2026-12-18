@@ -16,6 +16,7 @@ urlpatterns = [
     path('auth/logout/', views.LogoutView.as_view()),     # {refresh} -> blacklisted
     path('auth/me/', views.me),
     path('dashboard/', views.DashboardView.as_view()),
+    path('admin/analytics/overview/', views.AdminAnalyticsOverviewView.as_view(), name='admin-analytics-overview'),
     path('scan-rules/', views.ScanRuleListView.as_view()),
     path('scan-rules/<int:pk>/', views.ScanRuleUpdateView.as_view()),
     path('scans/', views.ScanListCreateView.as_view(), name='scan-list-create'),   # GET list, POST create + queue

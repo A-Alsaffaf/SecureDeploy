@@ -260,6 +260,30 @@ Each scan has at most one report (`reports.scan_id` is unique).
 | GET | `/api/feedback/` | List all feedback | Admin | Implemented |
 | PUT | `/api/feedback/:id/` | Set `admin_status`. Only `admin_status` is writable. | Admin | Implemented |
 
+### Admin Analytics
+
+| Method | Route | Description | Access | Status |
+| --- | --- | --- | --- | --- |
+| GET | `/api/admin/analytics/overview/` | Platform totals, scan statuses, finding severities, average rating, and scans per day | Admin (`is_staff`) | Implemented |
+
+This endpoint supplies page 14 with one platform-wide response, including records belonging to every user. It returns `401` when signed out and `403` for authenticated non-staff users.
+
+Response fields:
+
+| Field | Value |
+| --- | --- |
+| `total_users` | All user accounts, including staff |
+| `total_projects` | All projects |
+| `total_scans` | All scans, across every status and date |
+| `scans_by_status` | Counts for `queued`, `running`, `completed`, `partial`, and `failed` |
+| `findings_by_severity` | Counts for `critical`, `high`, `medium`, `low`, and `info` |
+| `average_feedback_rating` | Average non-null `stars` for feedback with `type="rating"`; `0` when no ratings exist |
+| `scans_per_day` | 30 ascending `{ "date": "YYYY-MM-DD", "count": 0 }` entries, including zero-scan days |
+
+The chart covers today and the preceding 29 calendar days in the configured Django time zone (`Asia/Bahrain` by default). It groups scans by `created_at` and excludes timestamps outside that window. Totals and other groups remain all-time. Empty groups return zero. Counts and averages are calculated in the database; Python only fills missing dates from the grouped results. No model migration or frontend change is required for this API issue.
+
+Run the focused tests with `python manage.py test main_app.test_analytics`, and the required backend suite with `python manage.py test main_app` from `backend`.
+
 ### Scan Rules
 
 | Method | Route | Description | Access | Status |
