@@ -234,3 +234,136 @@ def parse_trufflehog(path):
     if len(errors) > MAX_PARSE_ERRORS:
         errors = errors[:MAX_PARSE_ERRORS] + [_error("TooManyErrors", message="Additional errors were omitted.")]
     return findings, errors
+
+
+# ------------------------------------------------------------------ Trivy
+TRIVY_SEVERITY = {"CRITICAL": "critical", "HIGH": "high", "MEDIUM": "medium",
+                  "LOW": "low", "UNKNOWN": "info"}
+CVE_PREFIXES = ("CVE-", "GHSA-")
+TRIVY_ERROR = "The Trivy result could not be parsed."
+
+
+def _line(value):
+    """A real line number, or None."""
+    if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= MAX_LINE:
+        return None
+    return value
+
+
+def _trivy_severity(value, default="info"):
+    return TRIVY_SEVERITY.get(value.upper(), default) if isinstance(value, str) else default
+
+
+def _trivy_row(rule_id, title, severity, cwes, cve, file, line, description):
+    return {
+        "tool": "trivy",
+        "rule_id": _text(rule_id, 255),
+        "title": _text(title, 255),
+        "severity": severity,
+        "cwe": cwes[0] if cwes else "",
+        "cwes": cwes,
+        "cve": cve,
+        "file": _text(file, 500),
+        "line": line,
+        "description": _text(description, MAX_DESCRIPTION),
+    }
+
+
+def _trivy_vuln(v, file):
+    """A known vulnerability in a dependency (CVE, GHSA or another advisory id)."""
+    if not isinstance(v, dict):
+        raise ValueError("the vulnerability is not an object")
+    vuln_id = v.get("VulnerabilityID")
+    if not isinstance(vuln_id, str) or not vuln_id:
+        raise ValueError("VulnerabilityID is missing")
+
+    package = f'{_text(v.get("PkgName"), 200)}@{_text(v.get("InstalledVersion"), 100)}'
+    fix = _text(v.get("FixedVersion"), 200)
+    description = (f"{package} is affected. "
+                   + (f"Fixed in {fix}. " if fix else "No fix available. ")
+                   + _text(v.get("Description"), MAX_DESCRIPTION))
+    title = _text(v.get("Title"), 255) or f'{_text(v.get("PkgName"), 200)} {vuln_id}'.strip()
+    # Only CVE and GHSA ids go into cve; rule_id always keeps the original id.
+    cve = _text(vuln_id, 30) if vuln_id.startswith(CVE_PREFIXES) else ""
+
+    key = ("vuln", vuln_id, file, package)
+    return key, _trivy_row(vuln_id, title, _trivy_severity(v.get("Severity")),
+                           _cwes({"cwe": v.get("CweIDs")}), cve, file, None, description)
+
+
+def _trivy_misconfig(m, file):
+    """A Dockerfile or Terraform check. Only Status FAIL is a finding."""
+    if not isinstance(m, dict):
+        raise ValueError("the misconfiguration is not an object")
+    if m.get("Status") != "FAIL":
+        return None, None
+    rule_id = m.get("ID")
+    if not isinstance(rule_id, str) or not rule_id:
+        raise ValueError("ID is missing")
+
+    cause = m.get("CauseMetadata")
+    line = _line(cause.get("StartLine")) if isinstance(cause, dict) else None
+    message = _text(m.get("Message"), MAX_DESCRIPTION)
+    resolution = _text(m.get("Resolution"), MAX_DESCRIPTION)
+    description = f"{message} Fix: {resolution}" if resolution else message
+
+    key = ("misconfig", rule_id, file, line)
+    return key, _trivy_row(rule_id, _text(m.get("Title"), 255) or rule_id,
+                           _trivy_severity(m.get("Severity")), [], "", file, line, description)
+
+
+def _trivy_secret(s, file):
+    """A leaked secret. Never read s["Match"] or s["Code"]: they hold the secret itself."""
+    if not isinstance(s, dict):
+        raise ValueError("the secret is not an object")
+    rule = s.get("RuleID")
+    if not isinstance(rule, str) or not rule:
+        raise ValueError("RuleID is missing")
+
+    title = _text(s.get("Title"), 200) or rule
+    line = _line(s.get("StartLine"))
+
+    key = ("secret", rule, file, line)
+    return key, _trivy_row(f"secret.{rule}", f"Exposed secret: {title}",
+                           _trivy_severity(s.get("Severity"), "high"), ["CWE-798"], "",
+                           file, line, f"{title} found in {file}. (value not stored)")
+
+
+TRIVY_SECTIONS = (("Vulnerabilities", _trivy_vuln),
+                  ("Misconfigurations", _trivy_misconfig),
+                  ("Secrets", _trivy_secret))
+
+
+def parse_trivy(path):
+    """Return normalized findings and safe parse errors from one Trivy JSON file."""
+    data = read_json_output(path)
+    findings, errors, seen = [], [], set()
+
+    results = data.get("Results")
+    for block in results if isinstance(results, list) else []:
+        if not isinstance(block, dict):
+            errors.append(_error("MalformedResult", message=TRIVY_ERROR))
+            continue
+        sections = [(block.get(name), build) for name, build in TRIVY_SECTIONS]
+        if not any(isinstance(items, list) and items for items, _ in sections):
+            continue          # a block with nothing found (for example an empty folder)
+
+        file = _relative(block.get("Target"))
+        if file is None:
+            errors.append(_error("MalformedResult", message=TRIVY_ERROR))
+            continue
+
+        for items, build in sections:
+            for item in items if isinstance(items, list) else []:
+                try:
+                    key, finding = build(item, file)
+                except ValueError:
+                    errors.append(_error("MalformedResult", file, TRIVY_ERROR))
+                    continue
+                if finding is not None and key not in seen:
+                    seen.add(key)
+                    findings.append(finding)
+
+    if len(errors) > MAX_PARSE_ERRORS:
+        errors = errors[:MAX_PARSE_ERRORS] + [_error("TooManyErrors", message="Additional errors were omitted.")]
+    return findings, errors
