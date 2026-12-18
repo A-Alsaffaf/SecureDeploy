@@ -36,7 +36,10 @@ from django.conf import settings
 from docker.errors import APIError, DockerException, ImageNotFound
 from .finding_store import save_findings
 from .scoring import compute_score
-from .parsers import parse_clamav, parse_semgrep
+from .parsers import parse_clamav, parse_semgrep, parse_trivy, parse_trufflehog
+from .management.commands import sandbox_check
+from django.core.management.base import CommandError
+from unittest.mock import MagicMock
 from .tool_runner import (
     ToolError,
     ToolRunResult,
@@ -2328,21 +2331,21 @@ class RunScanWiringTests(ScanEnvMixin, TestCase):
         self.assertEqual(set(scan.tool_runs['tools']), {'semgrep'})
 
     def test_enabled_tool_without_runner_is_skipped_and_scan_fails_if_alone(self):
-        self.make_rule(tool='trivy', level='advanced', min_severity='info')
+        self.make_rule(tool='nuclei', level='advanced', min_severity='info')
         scan = self.run_new_scan('advanced')
         self.assertEqual(scan.status, 'failed')
         self.assertEqual(scan.error, 'No scan tool is available for this level.')
-        entry = scan.tool_runs['tools']['trivy']
+        entry = scan.tool_runs['tools']['nuclei']
         self.assertEqual((entry['status'], entry['reason']), ('skipped', 'no parser yet'))
         self.assertWorkspaceGone(scan)
 
     def test_completed_scan_keeps_the_skipped_entry(self):
         self.make_rule()
-        self.make_rule(tool='trufflehog')
+        self.make_rule(tool='nuclei')
         scan = self.run_new_scan()
         self.assertEqual((scan.status, scan.error), ('completed', ''))
         self.assertEqual(scan.tool_runs['tools']['semgrep']['status'], 'completed')
-        entry = scan.tool_runs['tools']['trufflehog']
+        entry = scan.tool_runs['tools']['nuclei']
         self.assertEqual((entry['status'], entry['reason']), ('skipped', 'no parser yet'))
 
     def test_rerun_after_a_crash_does_not_duplicate_findings(self):
@@ -2589,6 +2592,89 @@ class WorkerStartCleanupTests(SimpleTestCase):
         env.assert_not_called()
 
 
+GOOD_PROBE = ("Uid:\t1000\t1000\t1000\t1000\nCapEff:\t0000000000000000\nNoNewPrivs:\t1\nif     lo\n"
+              "write /src/target denied\nwrite / denied\nwrite /tmp ok\nwrite /out ok\n")
+BAD_PROBE = GOOD_PROBE.replace("Uid:\t1000\t1000\t1000\t1000", "Uid:\t0\t0\t0\t0") + "if   eth0\n"
+
+
+class SandboxCheckTests(SimpleTestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        self.workspace = base / 'ws'
+        rules = base / 'p-default.yml'
+        rules.write_text('rules: []')
+        (base / 'trivy' / 'db').mkdir(parents=True)
+        (base / 'trivy' / 'db' / 'trivy.db').write_text('x')
+        (base / 'clamav').mkdir()
+        (base / 'clamav' / 'main.cvd').write_text('x')
+        user = f'{os.getuid()}:{os.getgid()}' if hasattr(os, 'getuid') else '1000:1000'
+        override = override_settings(SCAN_RUNNER='docker', SCAN_WORKSPACE=str(self.workspace),
+                                     SEMGREP_RULES_PATH=str(rules), TRIVY_CACHE_PATH=str(base / 'trivy'),
+                                     CLAMAV_DB_PATH=str(base / 'clamav'), TOOL_RUN_USER=user)
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def check(self, fake, fails=False):
+        out = io.StringIO()
+        with patch('main_app.tool_runner.docker.from_env', return_value=fake):
+            if fails:
+                with self.assertRaises(CommandError):
+                    call_command('sandbox_check', stdout=out)
+            else:
+                call_command('sandbox_check', stdout=out)
+        return out.getvalue().splitlines()
+
+    def test_good_probe_passes_every_tool_with_the_runner_options(self):
+        fake = FakeDocker(output=GOOD_PROBE, output_name='probe.txt')
+        rows = self.check(fake)
+        self.assertEqual([r.split()[0] for r in rows[1:]], list(tool_runner.TOOLS))
+        self.assertTrue(all(r.endswith('PASS') for r in rows[1:]))
+        kw = fake.created   # the last tool: clamav
+        runner = tool_runner._sandbox_kwargs(tool_runner.TOOLS['clamav'], {}, Path('c'), Path('o'), '1')
+        self.assertEqual(set(kw), set(runner))
+        self.assertEqual((kw['entrypoint'], kw['command']), (['sh', '-c'], [sandbox_check.PROBE_SCRIPT]))
+        self.assertEqual((kw['network_mode'], kw['read_only'], kw['cap_drop'], kw['security_opt']),
+                         ('none', True, ['ALL'], ['no-new-privileges']))
+        self.assertEqual(kw['labels']['securedeploy'], 'tool-run')
+        self.assertEqual({v['bind']: v['mode'] for v in kw['volumes'].values()},
+                         {'/src/target': 'ro', '/clamav-db': 'ro', '/out': 'rw'})
+        self.assertTrue(fake.container.removed)
+        self.assertEqual(list(self.workspace.iterdir()), [])   # temp folders removed
+
+    def test_bad_probe_fails(self):
+        rows = self.check(FakeDocker(output=BAD_PROBE, output_name='probe.txt'), fails=True)
+        self.assertTrue(all(r.endswith('FAIL') for r in rows[1:]))
+        checks = sandbox_check.parse_probe(BAD_PROBE)
+        self.assertFalse(checks['non-root'])
+        self.assertFalse(checks['no network'])
+        self.assertTrue(all(checks[c] for c in ('no caps', 'no-new-privs', 'code ro', 'root ro', 'tmp/out rw')))
+        self.assertTrue(all(sandbox_check.parse_probe(GOOD_PROBE).values()))
+        self.assertFalse(any(sandbox_check.parse_probe('').values()))
+
+    def test_missing_image_is_reported_and_nothing_is_pulled(self):
+        fake = FakeDocker(create_error=ImageNotFound('missing'))
+        fake.images = MagicMock()
+        rows = self.check(fake, fails=True)
+        self.assertTrue(all(r.endswith('FAIL (image not installed)') for r in rows[1:]))
+        fake.images.pull.assert_not_called()
+        self.assertEqual(list(self.workspace.iterdir()), [])
+
+    def test_missing_tool_data_or_probe_output_fails(self):
+        with override_settings(CLAMAV_DB_PATH=str(self.workspace / 'nope')):
+            rows = self.check(FakeDocker(output=None, output_name='probe.txt'), fails=True)
+        self.assertTrue(rows[1].endswith('FAIL (SD-TOOL-OUTPUT-MISSING)'))
+        self.assertTrue(rows[-1].endswith('FAIL (SD-TOOL-DATA)'))
+
+    def test_skipped_unless_the_docker_runner_is_used(self):
+        out = io.StringIO()
+        with override_settings(SCAN_RUNNER='fake'), \
+                patch('main_app.tool_runner.docker.from_env', side_effect=AssertionError('docker used')):
+            call_command('sandbox_check', stdout=out)
+        self.assertIn('Skipped', out.getvalue())
+
+
 class SeedScanRulesTests(TestCase):
     def seed(self):
         call_command('seed_scan_rules', stdout=io.StringIO())
@@ -2690,6 +2776,320 @@ class PdfMarkdownTests(TestCase):
         with patch("main_app.reports.Paragraph", wraps=Paragraph) as paragraph:
             self.build("Summary", "")
         self.assertNotIn("AI explanation", [c.args[0] for c in paragraph.call_args_list])
+
+
+TRIVY_FIXTURE = Path(__file__).resolve().parent / 'fixtures' / 'trivy_sample.json'
+FINDING_KEYS = {'tool', 'rule_id', 'title', 'severity', 'cwe', 'cwes', 'cve', 'file', 'line', 'description'}
+
+
+def trivy_vuln(**over):
+    vuln = {'VulnerabilityID': 'CVE-2023-46233', 'PkgName': 'crypto-js', 'InstalledVersion': '3.3.0',
+            'FixedVersion': '4.2.0', 'Title': 'crypto-js: weak PBKDF2', 'Description': 'PBKDF2 is weak.',
+            'Severity': 'CRITICAL', 'CweIDs': ['CWE-328', 'CWE-916']}
+    vuln.update(over)
+    return vuln
+
+
+class TrivyParserTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def parse_data(self, data):
+        path = Path(self.tmp.name) / 'trivy.json'
+        path.write_text(json.dumps(data))
+        return parse_trivy(path)
+
+    def parse(self, results):
+        return self.parse_data({'Results': results})
+
+    def vulns(self, *vulns):
+        return self.parse([{'Target': 'package-lock.json', 'Vulnerabilities': list(vulns)}])
+
+    def test_fixture_gives_eleven_findings(self):
+        findings, errors = parse_trivy(TRIVY_FIXTURE)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(findings), 11)
+        self.assertEqual({f['tool'] for f in findings}, {'trivy'})
+        for finding in findings:
+            self.assertEqual(set(finding), FINDING_KEYS)
+
+    def test_fixture_secrets_are_never_copied(self):
+        blob = json.dumps(parse_trivy(TRIVY_FIXTURE))
+        for value in ('AKIAFAKEKEYFORTESTS1', 'FAKEKEYMATERIAL'):
+            self.assertNotIn(value, blob)
+
+    def test_cve_finding_fields(self):
+        findings, errors = self.vulns(trivy_vuln())
+        self.assertEqual(errors, [])
+        self.assertEqual(findings, [{
+            'tool': 'trivy', 'rule_id': 'CVE-2023-46233', 'title': 'crypto-js: weak PBKDF2',
+            'severity': 'critical', 'cwe': 'CWE-328', 'cwes': ['CWE-328', 'CWE-916'],
+            'cve': 'CVE-2023-46233', 'file': 'package-lock.json', 'line': None,
+            'description': 'crypto-js@3.3.0 is affected. Fixed in 4.2.0. PBKDF2 is weak.'}])
+
+    def test_all_five_severity_labels(self):
+        labels = {'CRITICAL': 'critical', 'HIGH': 'high', 'MEDIUM': 'medium', 'LOW': 'low', 'UNKNOWN': 'info'}
+        findings, _ = self.vulns(*[trivy_vuln(VulnerabilityID=f'CVE-2020-{i}', Severity=label)
+                                   for i, label in enumerate(labels)])
+        self.assertEqual([f['severity'] for f in findings], list(labels.values()))
+
+    def test_only_cve_and_ghsa_ids_go_into_cve(self):
+        findings, _ = self.vulns(trivy_vuln(VulnerabilityID='NSWG-ECO-428'),
+                                 trivy_vuln(VulnerabilityID='GHSA-abcd-efgh-ijkl'),
+                                 trivy_vuln(VulnerabilityID='CVE-' + '1' * 40))
+        self.assertEqual((findings[0]['rule_id'], findings[0]['cve']), ('NSWG-ECO-428', ''))
+        self.assertEqual(findings[1]['cve'], 'GHSA-abcd-efgh-ijkl')
+        self.assertEqual(len(findings[2]['cve']), 30)
+
+    def test_same_cve_in_two_versions_stays_two_rows(self):
+        findings, _ = self.vulns(trivy_vuln(InstalledVersion='0.1.0'), trivy_vuln(InstalledVersion='0.4.0'),
+                                 trivy_vuln(InstalledVersion='0.4.0'))
+        self.assertEqual(len(findings), 2)
+
+    def test_no_fixed_version(self):
+        findings, _ = self.vulns(trivy_vuln(FixedVersion=None))
+        self.assertIn('No fix available.', findings[0]['description'])
+
+    def test_only_failed_misconfigs_with_their_line(self):
+        def misconfig(rule, status, **over):
+            m = {'ID': rule, 'Title': 'latest tag', 'Message': 'Pin the tag', 'Resolution': 'Add a tag',
+                 'Severity': 'MEDIUM', 'Status': status, 'CauseMetadata': {'StartLine': 3}}
+            m.update(over)
+            return m
+        findings, errors = self.parse([{'Target': '/src/target/Dockerfile', 'Misconfigurations': [
+            misconfig('DS-0001', 'FAIL'), misconfig('DS-0001', 'FAIL'), misconfig('DS-0002', 'PASS'),
+            misconfig('DS-0003', 'FAIL', CauseMetadata=None)]}])
+        self.assertEqual(errors, [])
+        self.assertEqual([(f['rule_id'], f['line']) for f in findings], [('DS-0001', 3), ('DS-0003', None)])
+        self.assertEqual(findings[0]['file'], 'Dockerfile')
+        self.assertEqual(findings[0]['description'], 'Pin the tag Fix: Add a tag')
+        self.assertEqual((findings[0]['cwes'], findings[0]['cve']), ([], ''))
+
+    def test_secret_value_is_never_copied(self):
+        secret = {'RuleID': 'aws-access-key-id', 'Title': 'AWS Access Key ID', 'Severity': 'CRITICAL',
+                  'StartLine': 1, 'Match': 'AKIAREALLOOKINGKEY12',
+                  'Code': {'Lines': [{'Content': 'KEY = "AKIAREALLOOKINGKEY12"'}]}}
+        findings, errors = self.parse([{'Target': 'config.py', 'Secrets': [secret, secret]}])
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]['rule_id'], 'secret.aws-access-key-id')
+        self.assertEqual(findings[0]['title'], 'Exposed secret: AWS Access Key ID')
+        self.assertEqual(findings[0]['severity'], 'critical')
+        self.assertEqual(findings[0]['cwes'], ['CWE-798'])
+        self.assertNotIn('AKIAREALLOOKINGKEY12', json.dumps([findings, errors]))
+
+    def test_empty_output(self):
+        for data in ({}, {'Results': []}, {'Results': None}, {'Results': [{'Target': 'terraform'}]}):
+            self.assertEqual(self.parse_data(data), ([], []))
+
+
+class TrivyParserHostileTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def parse(self, results):
+        path = Path(self.tmp.name) / 'trivy.json'
+        path.write_text(json.dumps({'Results': results}))
+        return parse_trivy(path)
+
+    def test_malformed_items_add_errors_and_parsing_goes_on(self):
+        findings, errors = self.parse([{'Target': 'package-lock.json', 'Vulnerabilities': [
+            'not an object', {'Severity': 'HIGH'}, trivy_vuln()]}])
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(errors, [{'type': 'MalformedResult', 'path': 'package-lock.json',
+                                   'message': 'The Trivy result could not be parsed.'}] * 2)
+
+    def test_bad_blocks_and_targets_become_errors(self):
+        findings, errors = self.parse(['not a block',
+                                       {'Target': '../../etc/passwd', 'Vulnerabilities': [trivy_vuln()]},
+                                       {'Target': '/etc/passwd', 'Vulnerabilities': [trivy_vuln()]},
+                                       {'Target': 'C:/Windows/x', 'Secrets': [{'RuleID': 'x'}]}])
+        self.assertEqual(findings, [])
+        self.assertEqual([e['type'] for e in errors], ['MalformedResult'] * 4)
+        self.assertEqual({e['path'] for e in errors}, {''})
+
+    def test_long_text_and_nul_are_clipped(self):
+        vuln = trivy_vuln(VulnerabilityID='CVE-\x00' + 'A' * 400, Title='T\x00' + 'x' * 400,
+                          Description='d' * 5000)
+        findings, _ = self.parse([{'Target': 'a/' + 'b' * 600, 'Vulnerabilities': [vuln]}])
+        f = findings[0]
+        self.assertEqual([len(f[k]) for k in ('rule_id', 'title', 'file', 'description', 'cve')],
+                         [255, 255, 500, 1000, 30])
+        self.assertNotIn('\x00', ''.join(str(value) for value in f.values()))
+
+    def test_odd_field_types_do_not_crash(self):
+        findings, errors = self.parse([{
+            'Target': 'x.lock',
+            'Vulnerabilities': [trivy_vuln(Severity=5, CweIDs='CWE-79', Title=None, PkgName=['x'],
+                                           FixedVersion={'a': 1})],
+            'Misconfigurations': [{'ID': 'DS-1', 'Status': 'FAIL', 'CauseMetadata': {'StartLine': 99999999999}}],
+            'Secrets': [{'RuleID': 'k', 'StartLine': True}]}])
+        self.assertEqual(errors, [])
+        self.assertEqual([(f['rule_id'], f['severity'], f['line']) for f in findings],
+                         [('CVE-2023-46233', 'info', None), ('DS-1', 'info', None), ('secret.k', 'high', None)])
+        self.assertEqual(findings[0]['title'], 'CVE-2023-46233')
+        self.assertEqual(findings[0]['cwes'], ['CWE-79'])
+
+    def test_too_many_errors_are_capped(self):
+        _, errors = self.parse([{'Target': 'a.lock', 'Vulnerabilities': ['bad'] * 250}])
+        self.assertEqual(len(errors), 201)
+        self.assertEqual(errors[-1]['type'], 'TooManyErrors')
+
+    def test_invalid_json_raises_tool_error(self):
+        path = Path(self.tmp.name) / 'trivy.json'
+        path.write_text('not json')
+        with self.assertRaises(ToolError):
+            parse_trivy(path)
+
+
+TRUFFLEHOG_FIXTURE = Path(__file__).resolve().parent / 'fixtures' / 'trufflehog_sample.jsonl'
+TRUFFLEHOG_KEYS = {'tool', 'rule_id', 'title', 'severity', 'cwe', 'cwes', 'cve', 'file', 'line', 'description'}
+FAKE_SECRET = 'AKIAFAKEKEY0000TEST1:fakeSecretValue0000000000000000000000000'
+
+
+def trufflehog_result(**over):
+    result = {
+        'SourceMetadata': {'Data': {'Filesystem': {'file': '/src/target/app/config.py', 'line': 3}}},
+        'DetectorName': 'AWS', 'DetectorDescription': 'AWS keys give access to cloud resources.',
+        'Verified': False, 'Raw': 'AKIAFAKEKEY0000TEST1', 'RawV2': FAKE_SECRET,
+        'Redacted': 'AKIAFAKEKEY0000TEST1', 'SecretParts': {'key': FAKE_SECRET},
+    }
+    result.update(over)
+    return result
+
+
+class TruffleHogParserTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def parse_text(self, text):
+        path = Path(self.tmp.name) / 'trufflehog.jsonl'
+        path.write_text(text, encoding='utf-8')
+        return parse_trufflehog(path)
+
+    def parse(self, results):
+        return self.parse_text(''.join(json.dumps(r) + '\n' for r in results))
+
+    def test_fixture_gives_six_findings(self):
+        findings, errors = parse_trufflehog(TRUFFLEHOG_FIXTURE)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(findings), 6)
+        self.assertEqual({f['tool'] for f in findings}, {'trufflehog'})
+        for finding in findings:
+            self.assertEqual(set(finding), TRUFFLEHOG_KEYS)
+
+    def test_fixture_secret_values_are_never_copied(self):
+        raw = [json.loads(line) for line in TRUFFLEHOG_FIXTURE.read_text(encoding='utf-8').splitlines() if line]
+        blob = json.dumps(parse_trufflehog(TRUFFLEHOG_FIXTURE))
+        for result in raw:
+            for field in ('Raw', 'RawV2', 'Redacted'):
+                value = result.get(field)
+                if value and len(value) > 4:
+                    self.assertNotIn(value, blob)
+        self.assertNotIn('FAKEKEY', blob)
+
+    def test_finding_fields(self):
+        findings, errors = self.parse([trufflehog_result()])
+        self.assertEqual(errors, [])
+        f = findings[0]
+        self.assertEqual((f['rule_id'], f['title']), ('trufflehog.aws', 'Exposed secret: AWS'))
+        self.assertEqual((f['severity'], f['cwe'], f['cwes'], f['cve']), ('high', 'CWE-798', ['CWE-798'], ''))
+        self.assertEqual((f['file'], f['line']), ('app/config.py', 3))
+        self.assertTrue(f['description'].startswith('AWS keys give access to cloud resources. (match: AKIA..., id: '))
+
+    def test_secret_value_appears_nowhere(self):
+        findings, errors = self.parse([trufflehog_result()])
+        blob = json.dumps([findings, errors])
+        for value in (FAKE_SECRET, 'AKIAFAKEKEY0000TEST1', 'fakeSecretValue'):
+            self.assertNotIn(value, blob)
+
+    def test_verified_is_critical(self):
+        findings, _ = self.parse([trufflehog_result(Verified=True), trufflehog_result(Verified='true', RawV2='x')])
+        self.assertEqual([f['severity'] for f in findings], ['critical', 'high'])
+
+    def test_hints(self):
+        key = '-----BEGIN RSA PRIVATE KEY-----\nMIIEFAKEKEYMATERIAL\n-----END RSA PRIVATE KEY-----'
+        findings, _ = self.parse([
+            trufflehog_result(DetectorName='PrivateKey', Raw=key, RawV2='', Redacted=key),
+            trufflehog_result(DetectorName='JWT', Raw='eyJhbGciOiJIUzI1NiJ9.e30.sig', RawV2='', Redacted=''),
+            trufflehog_result(Raw='', RawV2='', Redacted='')])
+        self.assertIn('(match: -----BEGIN RSA PRIVATE KEY-----, id: ', findings[0]['description'])
+        self.assertNotIn('MIIE', findings[0]['description'])
+        self.assertIn('(match: eyJh..., id: ', findings[1]['description'])
+        self.assertTrue(findings[2]['description'].endswith('(match: hidden, id: unknown)'))
+
+    def test_same_secret_same_place_is_one_finding(self):
+        findings, _ = self.parse([trufflehog_result(), trufflehog_result(),
+                                  trufflehog_result(SourceMetadata={'Data': {'Filesystem': {'file': 'other.py', 'line': 3}}})])
+        self.assertEqual([f['file'] for f in findings], ['app/config.py', 'other.py'])
+        self.assertEqual(findings[0]['description'][-13:], findings[1]['description'][-13:])
+
+    def test_empty_output(self):
+        self.assertEqual(self.parse_text(''), ([], []))
+        self.assertEqual(self.parse_text('\n\n'), ([], []))
+
+
+class TruffleHogParserHostileTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def parse_text(self, text):
+        path = Path(self.tmp.name) / 'trufflehog.jsonl'
+        path.write_text(text, encoding='utf-8')
+        return parse_trufflehog(path)
+
+    def parse(self, results):
+        return self.parse_text(''.join(json.dumps(r) + '\n' for r in results))
+
+    def test_bad_json_line_is_an_error_and_parsing_goes_on(self):
+        text = json.dumps(trufflehog_result()) + '\n' + 'not json ' + FAKE_SECRET + '\n[1, 2]\n'
+        findings, errors = self.parse_text(text)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(errors, [{'type': 'InvalidLine', 'path': '',
+                                   'message': 'A line of the TruffleHog output is not valid JSON.'}] * 2)
+        self.assertNotIn('fakeSecretValue', json.dumps(errors))
+
+    def test_malformed_results_add_errors(self):
+        findings, errors = self.parse([{'DetectorName': 'AWS'},
+                                       trufflehog_result(DetectorName=''),
+                                       trufflehog_result(SourceMetadata={'Data': None}),
+                                       trufflehog_result()])
+        self.assertEqual(len(findings), 1)
+        self.assertEqual([e['type'] for e in errors], ['MalformedResult'] * 3)
+        self.assertEqual(errors[1]['path'], 'app/config.py')
+
+    def test_paths_outside_the_project_become_errors(self):
+        findings, errors = self.parse([
+            trufflehog_result(SourceMetadata={'Data': {'Filesystem': {'file': p, 'line': 1}}})
+            for p in ('../../etc/passwd', '/etc/passwd', '/src/target/../../etc/passwd', 'C:/x')])
+        self.assertEqual(findings, [])
+        self.assertEqual({e['path'] for e in errors}, {''})
+
+    def test_odd_types_and_long_text(self):
+        findings, errors = self.parse([trufflehog_result(
+            DetectorName='A\x00' + 'B' * 400, DetectorDescription=['x'], Raw=5, RawV2=None, Redacted=7,
+            SourceMetadata={'Data': {'Filesystem': {'file': 'a/' + 'b' * 600, 'line': True}}})])
+        self.assertEqual(errors, [])
+        f = findings[0]
+        self.assertEqual((len(f['rule_id']), len(f['title']), len(f['file']), f['line']), (255, 255, 500, None))
+        self.assertNotIn('\x00', ''.join(str(v) for v in f.values()))
+        self.assertEqual(f['description'], '(match: hidden, id: unknown)')
+
+    @override_settings(MAX_TOOL_OUTPUT_LINES=3)
+    def test_too_many_lines_is_kept_even_past_the_error_cap(self):
+        findings, errors = self.parse([trufflehog_result()] * 5)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(errors[0]['type'], 'TooManyLines')
+
+    def test_too_many_errors_are_capped_with_too_many_lines_first(self):
+        with override_settings(MAX_TOOL_OUTPUT_LINES=250):
+            findings, errors = self.parse_text('bad\n' * 251)
+        self.assertEqual(findings, [])
+        self.assertEqual(len(errors), 201)
+        self.assertEqual((errors[0]['type'], errors[-1]['type']), ('TooManyLines', 'TooManyErrors'))
 
 
 CLAMAV_FIXTURE = Path(__file__).resolve().parent / 'fixtures' / 'clamav_sample.txt'
