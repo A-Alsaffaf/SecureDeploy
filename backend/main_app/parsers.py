@@ -1,7 +1,8 @@
 """Normalize scanner output into the Finding contract."""
+import hashlib
 import re
 
-from .tool_runner import read_json_output
+from .tool_runner import read_json_output, read_jsonl_output
 
 TARGET_PREFIX = "/src/target/"
 SEVERITY_MAP = {
@@ -128,6 +129,107 @@ def parse_semgrep(path):
     for item in raw_errors if isinstance(raw_errors, list) else []:
         errors.append(_error("SemgrepError", item.get("path") if isinstance(item, dict) else None,
                              "Semgrep reported a tool error."))
+
+    if len(errors) > MAX_PARSE_ERRORS:
+        errors = errors[:MAX_PARSE_ERRORS] + [_error("TooManyErrors", message="Additional errors were omitted.")]
+    return findings, errors
+
+
+# ------------------------------------------------------------------ TruffleHog
+TRUFFLEHOG_ERROR = "The TruffleHog result could not be parsed."
+READER_ERRORS = {
+    "TooManyLines": "The TruffleHog output was too long; the rest was not read.",
+    "InvalidLine": "A line of the TruffleHog output is not valid JSON.",
+}
+HINT_CHARS = 4
+
+
+def _secret_hint(redacted, raw):
+    """A safe hint: a private key keeps only its header line, anything else its first 4 characters."""
+    text = redacted if isinstance(redacted, str) and redacted else raw
+    if not isinstance(text, str) or not text:
+        return ""
+    first_line = text.split("\n", 1)[0].strip()
+    if first_line.startswith("-----BEGIN") and first_line.endswith("-----"):
+        return _text(first_line, 100)
+    return first_line[:HINT_CHARS].replace("\x00", "") + "..."
+
+
+def _secret_id(result):
+    """First 12 hex characters of the secret's SHA-256: an id for dedupe, never the secret."""
+    secret = result.get("RawV2") or result.get("Raw")
+    if not isinstance(secret, str) or not secret:
+        return ""
+    return hashlib.sha256(secret.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+
+
+def _trufflehog_location(result):
+    """SourceMetadata.Data.Filesystem, or None."""
+    source = result.get("SourceMetadata") if isinstance(result, dict) else None
+    data = source.get("Data") if isinstance(source, dict) else None
+    location = data.get("Filesystem") if isinstance(data, dict) else None
+    return location if isinstance(location, dict) else None
+
+
+def _trufflehog_finding(result):
+    """Build one finding. Never reads Raw, RawV2 or SecretParts except to hash them."""
+    location = _trufflehog_location(result)
+    if location is None:
+        raise ValueError("the file location is missing")
+    file = _relative(location.get("file"))
+    if file is None:
+        raise ValueError("the path is missing or outside the project")
+    detector = result.get("DetectorName")
+    if not isinstance(detector, str) or not detector:
+        raise ValueError("DetectorName is missing")
+
+    line = location.get("line")
+    if not isinstance(line, int) or isinstance(line, bool) or not 1 <= line <= MAX_LINE:
+        line = None
+
+    secret_id = _secret_id(result)
+    hint = _secret_hint(result.get("Redacted"), result.get("Raw"))
+    description = (f'{_text(result.get("DetectorDescription"), 800)} '
+                   f'(match: {hint or "hidden"}, id: {secret_id or "unknown"})')
+
+    key = (file, line, secret_id)
+    return key, {
+        "tool": "trufflehog",
+        "rule_id": _text(f"trufflehog.{detector.lower()}", 255),
+        "title": _text(f"Exposed secret: {detector}", 255),
+        "severity": "critical" if result.get("Verified") is True else "high",
+        "cwe": "CWE-798",
+        "cwes": ["CWE-798"],
+        "cve": "",
+        "file": _text(file, 500),
+        "line": line,
+        "description": _text(description.strip(), MAX_DESCRIPTION),
+    }
+
+
+def parse_trufflehog(path):
+    """Return normalized findings and safe parse errors from one TruffleHog JSON-lines file."""
+    objects, reader_errors = read_jsonl_output(path)
+
+    # Reader errors keep their type (tasks.py marks the scan incomplete on TooManyLines).
+    # TooManyLines goes first so the error cap can never drop it.
+    errors = [_error(item["type"], message=READER_ERRORS[item["type"]])
+              for item in reader_errors
+              if isinstance(item, dict) and item.get("type") in READER_ERRORS]
+    errors.sort(key=lambda e: e["type"] != "TooManyLines")
+
+    findings, seen = [], set()
+    for result in objects:
+        try:
+            key, finding = _trufflehog_finding(result)
+        except ValueError:
+            location = _trufflehog_location(result)
+            errors.append(_error("MalformedResult", location.get("file") if location else None,
+                                 TRUFFLEHOG_ERROR))
+            continue
+        if key not in seen:
+            seen.add(key)
+            findings.append(finding)
 
     if len(errors) > MAX_PARSE_ERRORS:
         errors = errors[:MAX_PARSE_ERRORS] + [_error("TooManyErrors", message="Additional errors were omitted.")]

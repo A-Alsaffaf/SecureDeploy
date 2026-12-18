@@ -36,7 +36,7 @@ from django.conf import settings
 from docker.errors import APIError, DockerException, ImageNotFound
 from .finding_store import save_findings
 from .scoring import compute_score
-from .parsers import parse_semgrep, parse_trivy
+from .parsers import parse_semgrep, parse_trivy, parse_trufflehog
 from .management.commands import sandbox_check
 from django.core.management.base import CommandError
 from unittest.mock import MagicMock
@@ -2341,11 +2341,11 @@ class RunScanWiringTests(ScanEnvMixin, TestCase):
 
     def test_completed_scan_keeps_the_skipped_entry(self):
         self.make_rule()
-        self.make_rule(tool='trufflehog')
+        self.make_rule(tool='nuclei')
         scan = self.run_new_scan()
         self.assertEqual((scan.status, scan.error), ('completed', ''))
         self.assertEqual(scan.tool_runs['tools']['semgrep']['status'], 'completed')
-        entry = scan.tool_runs['tools']['trufflehog']
+        entry = scan.tool_runs['tools']['nuclei']
         self.assertEqual((entry['status'], entry['reason']), ('skipped', 'no parser yet'))
 
     def test_rerun_after_a_crash_does_not_duplicate_findings(self):
@@ -2941,3 +2941,152 @@ class TrivyParserHostileTests(SimpleTestCase):
         path.write_text('not json')
         with self.assertRaises(ToolError):
             parse_trivy(path)
+
+
+TRUFFLEHOG_FIXTURE = Path(__file__).resolve().parent / 'fixtures' / 'trufflehog_sample.jsonl'
+TRUFFLEHOG_KEYS = {'tool', 'rule_id', 'title', 'severity', 'cwe', 'cwes', 'cve', 'file', 'line', 'description'}
+FAKE_SECRET = 'AKIAFAKEKEY0000TEST1:fakeSecretValue0000000000000000000000000'
+
+
+def trufflehog_result(**over):
+    result = {
+        'SourceMetadata': {'Data': {'Filesystem': {'file': '/src/target/app/config.py', 'line': 3}}},
+        'DetectorName': 'AWS', 'DetectorDescription': 'AWS keys give access to cloud resources.',
+        'Verified': False, 'Raw': 'AKIAFAKEKEY0000TEST1', 'RawV2': FAKE_SECRET,
+        'Redacted': 'AKIAFAKEKEY0000TEST1', 'SecretParts': {'key': FAKE_SECRET},
+    }
+    result.update(over)
+    return result
+
+
+class TruffleHogParserTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def parse_text(self, text):
+        path = Path(self.tmp.name) / 'trufflehog.jsonl'
+        path.write_text(text, encoding='utf-8')
+        return parse_trufflehog(path)
+
+    def parse(self, results):
+        return self.parse_text(''.join(json.dumps(r) + '\n' for r in results))
+
+    def test_fixture_gives_six_findings(self):
+        findings, errors = parse_trufflehog(TRUFFLEHOG_FIXTURE)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(findings), 6)
+        self.assertEqual({f['tool'] for f in findings}, {'trufflehog'})
+        for finding in findings:
+            self.assertEqual(set(finding), TRUFFLEHOG_KEYS)
+
+    def test_fixture_secret_values_are_never_copied(self):
+        raw = [json.loads(line) for line in TRUFFLEHOG_FIXTURE.read_text(encoding='utf-8').splitlines() if line]
+        blob = json.dumps(parse_trufflehog(TRUFFLEHOG_FIXTURE))
+        for result in raw:
+            for field in ('Raw', 'RawV2', 'Redacted'):
+                value = result.get(field)
+                if value and len(value) > 4:
+                    self.assertNotIn(value, blob)
+        self.assertNotIn('FAKEKEY', blob)
+
+    def test_finding_fields(self):
+        findings, errors = self.parse([trufflehog_result()])
+        self.assertEqual(errors, [])
+        f = findings[0]
+        self.assertEqual((f['rule_id'], f['title']), ('trufflehog.aws', 'Exposed secret: AWS'))
+        self.assertEqual((f['severity'], f['cwe'], f['cwes'], f['cve']), ('high', 'CWE-798', ['CWE-798'], ''))
+        self.assertEqual((f['file'], f['line']), ('app/config.py', 3))
+        self.assertTrue(f['description'].startswith('AWS keys give access to cloud resources. (match: AKIA..., id: '))
+
+    def test_secret_value_appears_nowhere(self):
+        findings, errors = self.parse([trufflehog_result()])
+        blob = json.dumps([findings, errors])
+        for value in (FAKE_SECRET, 'AKIAFAKEKEY0000TEST1', 'fakeSecretValue'):
+            self.assertNotIn(value, blob)
+
+    def test_verified_is_critical(self):
+        findings, _ = self.parse([trufflehog_result(Verified=True), trufflehog_result(Verified='true', RawV2='x')])
+        self.assertEqual([f['severity'] for f in findings], ['critical', 'high'])
+
+    def test_hints(self):
+        key = '-----BEGIN RSA PRIVATE KEY-----\nMIIEFAKEKEYMATERIAL\n-----END RSA PRIVATE KEY-----'
+        findings, _ = self.parse([
+            trufflehog_result(DetectorName='PrivateKey', Raw=key, RawV2='', Redacted=key),
+            trufflehog_result(DetectorName='JWT', Raw='eyJhbGciOiJIUzI1NiJ9.e30.sig', RawV2='', Redacted=''),
+            trufflehog_result(Raw='', RawV2='', Redacted='')])
+        self.assertIn('(match: -----BEGIN RSA PRIVATE KEY-----, id: ', findings[0]['description'])
+        self.assertNotIn('MIIE', findings[0]['description'])
+        self.assertIn('(match: eyJh..., id: ', findings[1]['description'])
+        self.assertTrue(findings[2]['description'].endswith('(match: hidden, id: unknown)'))
+
+    def test_same_secret_same_place_is_one_finding(self):
+        findings, _ = self.parse([trufflehog_result(), trufflehog_result(),
+                                  trufflehog_result(SourceMetadata={'Data': {'Filesystem': {'file': 'other.py', 'line': 3}}})])
+        self.assertEqual([f['file'] for f in findings], ['app/config.py', 'other.py'])
+        self.assertEqual(findings[0]['description'][-13:], findings[1]['description'][-13:])
+
+    def test_empty_output(self):
+        self.assertEqual(self.parse_text(''), ([], []))
+        self.assertEqual(self.parse_text('\n\n'), ([], []))
+
+
+class TruffleHogParserHostileTests(SimpleTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def parse_text(self, text):
+        path = Path(self.tmp.name) / 'trufflehog.jsonl'
+        path.write_text(text, encoding='utf-8')
+        return parse_trufflehog(path)
+
+    def parse(self, results):
+        return self.parse_text(''.join(json.dumps(r) + '\n' for r in results))
+
+    def test_bad_json_line_is_an_error_and_parsing_goes_on(self):
+        text = json.dumps(trufflehog_result()) + '\n' + 'not json ' + FAKE_SECRET + '\n[1, 2]\n'
+        findings, errors = self.parse_text(text)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(errors, [{'type': 'InvalidLine', 'path': '',
+                                   'message': 'A line of the TruffleHog output is not valid JSON.'}] * 2)
+        self.assertNotIn('fakeSecretValue', json.dumps(errors))
+
+    def test_malformed_results_add_errors(self):
+        findings, errors = self.parse([{'DetectorName': 'AWS'},
+                                       trufflehog_result(DetectorName=''),
+                                       trufflehog_result(SourceMetadata={'Data': None}),
+                                       trufflehog_result()])
+        self.assertEqual(len(findings), 1)
+        self.assertEqual([e['type'] for e in errors], ['MalformedResult'] * 3)
+        self.assertEqual(errors[1]['path'], 'app/config.py')
+
+    def test_paths_outside_the_project_become_errors(self):
+        findings, errors = self.parse([
+            trufflehog_result(SourceMetadata={'Data': {'Filesystem': {'file': p, 'line': 1}}})
+            for p in ('../../etc/passwd', '/etc/passwd', '/src/target/../../etc/passwd', 'C:/x')])
+        self.assertEqual(findings, [])
+        self.assertEqual({e['path'] for e in errors}, {''})
+
+    def test_odd_types_and_long_text(self):
+        findings, errors = self.parse([trufflehog_result(
+            DetectorName='A\x00' + 'B' * 400, DetectorDescription=['x'], Raw=5, RawV2=None, Redacted=7,
+            SourceMetadata={'Data': {'Filesystem': {'file': 'a/' + 'b' * 600, 'line': True}}})])
+        self.assertEqual(errors, [])
+        f = findings[0]
+        self.assertEqual((len(f['rule_id']), len(f['title']), len(f['file']), f['line']), (255, 255, 500, None))
+        self.assertNotIn('\x00', ''.join(str(v) for v in f.values()))
+        self.assertEqual(f['description'], '(match: hidden, id: unknown)')
+
+    @override_settings(MAX_TOOL_OUTPUT_LINES=3)
+    def test_too_many_lines_is_kept_even_past_the_error_cap(self):
+        findings, errors = self.parse([trufflehog_result()] * 5)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(errors[0]['type'], 'TooManyLines')
+
+    def test_too_many_errors_are_capped_with_too_many_lines_first(self):
+        with override_settings(MAX_TOOL_OUTPUT_LINES=250):
+            findings, errors = self.parse_text('bad\n' * 251)
+        self.assertEqual(findings, [])
+        self.assertEqual(len(errors), 201)
+        self.assertEqual((errors[0]['type'], errors[-1]['type']), ('TooManyLines', 'TooManyErrors'))
