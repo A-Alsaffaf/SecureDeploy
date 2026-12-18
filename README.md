@@ -68,6 +68,8 @@ python manage.py createsuperuser   # creates an admin (is_staff) account, needed
 python manage.py runserver
 ```
 
+After pulling, run `python manage.py seed_scan_rules` again: it updates the existing rows to the current defaults.
+
 The API runs at `http://localhost:8000/api/`.
 
 ### 3. Celery worker
@@ -296,7 +298,7 @@ Each scan has at most one report (`reports.scan_id` is unique).
 
 **Scanning**
 
-- Basic and advanced scan levels
+- Basic and advanced scan levels (Basic: Semgrep + TruffleHog; Advanced: Semgrep, TruffleHog, Trivy and ClamAV)
 - Checks for code issues, vulnerable dependencies, and exposed secrets
 - Live scan status: queued, running, completed, partial, or failed
 - Security score from 0 to 100

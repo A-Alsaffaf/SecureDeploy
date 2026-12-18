@@ -3,15 +3,18 @@ from django.core.management.base import BaseCommand
 from main_app.models import ScanRule
 
 # (tool, level, enabled, timeout_seconds, min_severity)
-# Only semgrep has a runner today. The others are seeded disabled and switched on when their
-# runner exists. Basic = semgrep + trufflehog, Advanced = semgrep + trufflehog + trivy + clamav.
+# All four tools have a runner and a parser. Basic = semgrep + trufflehog,
+# Advanced = semgrep + trufflehog + trivy + clamav.
+# Time budget: the tools run one after another in one Celery task (soft limit 600 s), so the
+# enabled Advanced timeouts must add up to less than that, with room left for extraction,
+# saving and the PDF. Now 470 s. Measured times: docs/scan-sandbox.md.
 RULES = [
-    ("semgrep", "basic", True, 300, "medium"),
-    ("semgrep", "advanced", True, 300, "info"),
-    ("trufflehog", "basic", False, 120, "medium"),
-    ("trufflehog", "advanced", False, 120, "info"),
-    ("trivy", "advanced", False, 180, "info"),
-    ("clamav", "advanced", False, 120, "info"),
+    ("semgrep", "basic", True, 200, "medium"),
+    ("semgrep", "advanced", True, 200, "info"),
+    ("trufflehog", "basic", True, 60, "medium"),
+    ("trufflehog", "advanced", True, 60, "info"),
+    ("trivy", "advanced", True, 90, "info"),
+    ("clamav", "advanced", True, 120, "info"),
 ]
 
 
