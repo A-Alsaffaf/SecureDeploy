@@ -37,6 +37,19 @@ Measured Dec 18 in WSL on the OWASP Juice Shop source (1501 files after skipping
 
 Note: on this machine Docker's VM has 3.8 GiB, so Semgrep's 4g limit is effectively the VM size.
 
+## Time budget
+
+The tools of one scan run one after another inside one Celery task (soft limit 600 s), so their timeouts share that budget. The seeded timeouts (`seed_scan_rules`):
+
+| Tool | Levels | Timeout | Measured (Juice Shop) |
+| --- | --- | --- | --- |
+| Semgrep | Basic, Advanced | 200 s | ~40 s |
+| TruffleHog | Basic, Advanced | 60 s | ~9 s |
+| Trivy | Advanced | 90 s | ~8 s |
+| ClamAV | Advanced | 120 s | ~31 s |
+
+Advanced adds up to 470 s (Basic 260 s). That leaves ~130 s of the 600 s for extraction, saving findings and the PDF. Each timeout is still several times the measured time, so a bigger project has room. A test checks that the enabled Advanced timeouts stay below the soft limit.
+
 ## Checking the sandbox
 
 `sandbox_check` starts one probe container per tool, with exactly the runner's options. Only the command is replaced, by a small shell script that reports what the container sees. Run it after setting up a server, after changing an image tag, and after upgrading Docker.
