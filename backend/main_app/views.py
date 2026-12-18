@@ -335,6 +335,18 @@ class ScanRuleUpdateView(generics.RetrieveUpdateDestroyAPIView):
     http_method_names = ["put", "delete", "options"]
 
 
+class ScanLevelsView(APIView):
+    """GET /api/scan-levels/ -> {level: [enabled tool names]} for the new scan page."""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        levels = {level: [] for level, _ in Scan._meta.get_field("level").choices}
+        rules = ScanRule.objects.filter(enabled=True).order_by("tool").values_list("level", "tool")
+        for level, tool in rules:
+            levels.setdefault(level, []).append(tool)
+        return Response(levels)
+
+
 class ScanReportView(generics.RetrieveAPIView):
     serializer_class = ReportSerializer
     permission_classes = [permissions.IsAuthenticated]
