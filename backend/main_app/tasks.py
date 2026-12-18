@@ -13,7 +13,7 @@ from .models import Finding, Scan, ScanRule
 from .reports import get_or_create_scan_report
 from .scan_ai import summarize_scan
 from .scoring import compute_score, count_by_severity
-from .parsers import parse_semgrep
+from .parsers import parse_semgrep, parse_trivy
 from .tool_runner import ToolError, remove_tool_containers, run_tool
 from .workspace import UnsafeArchiveError, cleanup_workspace, extract_project_zip, workspace_path
 
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 FINAL_STATUSES = ("completed", "partial", "failed")
 
 # tool name -> parser. A tool with no entry has no runner yet (it is recorded as skipped).
-PARSERS = {"semgrep": parse_semgrep}
+PARSERS = {"semgrep": parse_semgrep, "trivy": parse_trivy}
 INCOMPLETE_ERRORS = ("TooManyLines", "LineTooLong")   # reader errors that mean part of the output was not read
 GENERIC_ERROR = "The scan failed unexpectedly (internal error)."
 SEMGREP_NOTE = "Semgrep skips its default folders (for example node_modules and .git)."
