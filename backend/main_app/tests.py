@@ -36,6 +36,9 @@ from django.conf import settings
 from docker.errors import APIError, DockerException, ImageNotFound
 from .finding_store import save_findings
 from .scoring import compute_score
+from .management.commands import sandbox_check
+from django.core.management.base import CommandError
+from unittest.mock import MagicMock
 from .parsers import parse_semgrep
 from .tool_runner import (
     ToolError,
@@ -2587,6 +2590,89 @@ class WorkerStartCleanupTests(SimpleTestCase):
                 patch('main_app.tool_runner.docker.from_env', side_effect=AssertionError('docker used')) as env:
             tasks.remove_stale_tool_containers(sender=None)
         env.assert_not_called()
+
+
+GOOD_PROBE = ("Uid:\t1000\t1000\t1000\t1000\nCapEff:\t0000000000000000\nNoNewPrivs:\t1\nif     lo\n"
+              "write /src/target denied\nwrite / denied\nwrite /tmp ok\nwrite /out ok\n")
+BAD_PROBE = GOOD_PROBE.replace("Uid:\t1000\t1000\t1000\t1000", "Uid:\t0\t0\t0\t0") + "if   eth0\n"
+
+
+class SandboxCheckTests(SimpleTestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        self.workspace = base / 'ws'
+        rules = base / 'p-default.yml'
+        rules.write_text('rules: []')
+        (base / 'trivy' / 'db').mkdir(parents=True)
+        (base / 'trivy' / 'db' / 'trivy.db').write_text('x')
+        (base / 'clamav').mkdir()
+        (base / 'clamav' / 'main.cvd').write_text('x')
+        user = f'{os.getuid()}:{os.getgid()}' if hasattr(os, 'getuid') else '1000:1000'
+        override = override_settings(SCAN_RUNNER='docker', SCAN_WORKSPACE=str(self.workspace),
+                                     SEMGREP_RULES_PATH=str(rules), TRIVY_CACHE_PATH=str(base / 'trivy'),
+                                     CLAMAV_DB_PATH=str(base / 'clamav'), TOOL_RUN_USER=user)
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def check(self, fake, fails=False):
+        out = io.StringIO()
+        with patch('main_app.tool_runner.docker.from_env', return_value=fake):
+            if fails:
+                with self.assertRaises(CommandError):
+                    call_command('sandbox_check', stdout=out)
+            else:
+                call_command('sandbox_check', stdout=out)
+        return out.getvalue().splitlines()
+
+    def test_good_probe_passes_every_tool_with_the_runner_options(self):
+        fake = FakeDocker(output=GOOD_PROBE, output_name='probe.txt')
+        rows = self.check(fake)
+        self.assertEqual([r.split()[0] for r in rows[1:]], list(tool_runner.TOOLS))
+        self.assertTrue(all(r.endswith('PASS') for r in rows[1:]))
+        kw = fake.created   # the last tool: clamav
+        runner = tool_runner._sandbox_kwargs(tool_runner.TOOLS['clamav'], {}, Path('c'), Path('o'), '1')
+        self.assertEqual(set(kw), set(runner))
+        self.assertEqual((kw['entrypoint'], kw['command']), (['sh', '-c'], [sandbox_check.PROBE_SCRIPT]))
+        self.assertEqual((kw['network_mode'], kw['read_only'], kw['cap_drop'], kw['security_opt']),
+                         ('none', True, ['ALL'], ['no-new-privileges']))
+        self.assertEqual(kw['labels']['securedeploy'], 'tool-run')
+        self.assertEqual({v['bind']: v['mode'] for v in kw['volumes'].values()},
+                         {'/src/target': 'ro', '/clamav-db': 'ro', '/out': 'rw'})
+        self.assertTrue(fake.container.removed)
+        self.assertEqual(list(self.workspace.iterdir()), [])   # temp folders removed
+
+    def test_bad_probe_fails(self):
+        rows = self.check(FakeDocker(output=BAD_PROBE, output_name='probe.txt'), fails=True)
+        self.assertTrue(all(r.endswith('FAIL') for r in rows[1:]))
+        checks = sandbox_check.parse_probe(BAD_PROBE)
+        self.assertFalse(checks['non-root'])
+        self.assertFalse(checks['no network'])
+        self.assertTrue(all(checks[c] for c in ('no caps', 'no-new-privs', 'code ro', 'root ro', 'tmp/out rw')))
+        self.assertTrue(all(sandbox_check.parse_probe(GOOD_PROBE).values()))
+        self.assertFalse(any(sandbox_check.parse_probe('').values()))
+
+    def test_missing_image_is_reported_and_nothing_is_pulled(self):
+        fake = FakeDocker(create_error=ImageNotFound('missing'))
+        fake.images = MagicMock()
+        rows = self.check(fake, fails=True)
+        self.assertTrue(all(r.endswith('FAIL (image not installed)') for r in rows[1:]))
+        fake.images.pull.assert_not_called()
+        self.assertEqual(list(self.workspace.iterdir()), [])
+
+    def test_missing_tool_data_or_probe_output_fails(self):
+        with override_settings(CLAMAV_DB_PATH=str(self.workspace / 'nope')):
+            rows = self.check(FakeDocker(output=None, output_name='probe.txt'), fails=True)
+        self.assertTrue(rows[1].endswith('FAIL (SD-TOOL-OUTPUT-MISSING)'))
+        self.assertTrue(rows[-1].endswith('FAIL (SD-TOOL-DATA)'))
+
+    def test_skipped_unless_the_docker_runner_is_used(self):
+        out = io.StringIO()
+        with override_settings(SCAN_RUNNER='fake'), \
+                patch('main_app.tool_runner.docker.from_env', side_effect=AssertionError('docker used')):
+            call_command('sandbox_check', stdout=out)
+        self.assertIn('Skipped', out.getvalue())
 
 
 class SeedScanRulesTests(TestCase):
