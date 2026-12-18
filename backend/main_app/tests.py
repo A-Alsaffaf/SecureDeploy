@@ -2679,17 +2679,41 @@ class SeedScanRulesTests(TestCase):
     def seed(self):
         call_command('seed_scan_rules', stdout=io.StringIO())
 
+    def enabled(self, level):
+        return set(ScanRule.objects.filter(level=level, enabled=True).values_list('tool', flat=True))
+
     def test_creates_the_rules_and_is_idempotent(self):
         self.seed()
         self.seed()
         self.assertEqual(ScanRule.objects.count(), 6)
         basic = ScanRule.objects.get(tool='semgrep', level='basic')
         advanced = ScanRule.objects.get(tool='semgrep', level='advanced')
-        self.assertEqual((basic.enabled, basic.min_severity, basic.timeout_seconds), (True, 'medium', 300))
+        self.assertEqual((basic.enabled, basic.min_severity), (True, 'medium'))
         self.assertEqual((advanced.enabled, advanced.min_severity), (True, 'info'))
-        self.assertEqual(set(ScanRule.objects.filter(enabled=True).values_list('tool', flat=True)), {'semgrep'})
-        self.assertEqual(set(ScanRule.objects.values_list('tool', flat=True)),
+        self.assertEqual(set(ScanRule.objects.filter(enabled=True).values_list('tool', flat=True)),
                          {'semgrep', 'trufflehog', 'trivy', 'clamav'})
+
+    def test_levels_enable_the_right_tools(self):
+        self.seed()
+        self.assertEqual(self.enabled('basic'), {'semgrep', 'trufflehog'})
+        self.assertEqual(self.enabled('advanced'), {'semgrep', 'trufflehog', 'trivy', 'clamav'})
+
+    def test_timeouts_fit_the_celery_budget(self):
+        self.seed()
+        timeouts = dict(ScanRule.objects.filter(level='advanced').values_list('tool', 'timeout_seconds'))
+        self.assertEqual(timeouts, {'semgrep': 200, 'trufflehog': 60, 'trivy': 90, 'clamav': 120})
+        self.assertEqual(ScanRule.objects.get(tool='semgrep', level='basic').timeout_seconds, 200)
+        self.assertEqual(ScanRule.objects.get(tool='trufflehog', level='basic').timeout_seconds, 60)
+        for level in ('basic', 'advanced'):
+            total = sum(ScanRule.objects.filter(level=level, enabled=True).values_list('timeout_seconds', flat=True))
+            self.assertLess(total, settings.CELERY_TASK_SOFT_TIME_LIMIT, level)
+
+    def test_reseeding_updates_existing_rows(self):
+        ScanRule.objects.create(tool='trivy', level='advanced', enabled=False, timeout_seconds=180,
+                                min_severity='info')
+        self.seed()
+        trivy = ScanRule.objects.get(tool='trivy', level='advanced')
+        self.assertEqual((trivy.enabled, trivy.timeout_seconds), (True, 90))
 
 
 class PdfMarkdownTests(TestCase):
