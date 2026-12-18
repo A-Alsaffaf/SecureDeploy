@@ -231,6 +231,7 @@ All API routes are mounted under `/api/`. Routes marked **Implemented** exist in
 | POST | `/api/scans/` | Start a `basic` or `advanced` scan (body: `project`, `level`) and queue it | Owner | Implemented |
 | GET | `/api/scans/:id/` | Scan status, progress, and score | Owner | Implemented |
 | GET | `/api/scans/:id/findings/` | Findings, filterable by severity and status | Owner | Implemented |
+| GET | `/api/scan-levels/` | Enabled tools per scan level (`{"basic": [...], "advanced": [...]}`) | User | Implemented |
 
 ### Reports
 

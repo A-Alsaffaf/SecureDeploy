@@ -2716,6 +2716,37 @@ class SeedScanRulesTests(TestCase):
         self.assertEqual((trivy.enabled, trivy.timeout_seconds), (True, 90))
 
 
+class ScanLevelsTests(APITestCase):
+    def setUp(self):
+        self.user = User.objects.create_user('levels-user', password=PW)
+        for tool, level, enabled in [('semgrep', 'basic', True), ('trufflehog', 'basic', True),
+                                     ('semgrep', 'advanced', True), ('trivy', 'advanced', False)]:
+            ScanRule.objects.create(tool=tool, level=level, enabled=enabled, timeout_seconds=60,
+                                    min_severity='info', config={'secret': 'x'})
+
+    def test_signed_in_user_gets_enabled_tools_per_level(self):
+        self.client.force_authenticate(self.user)
+        res = self.client.get('/api/scan-levels/')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json(), {'basic': ['semgrep', 'trufflehog'], 'advanced': ['semgrep']})
+
+    def test_anonymous_gets_401(self):
+        self.assertEqual(self.client.get('/api/scan-levels/').status_code, 401)
+
+    def test_disabled_rules_are_not_listed(self):
+        self.client.force_authenticate(self.user)
+        self.assertNotIn('trivy', self.client.get('/api/scan-levels/').json()['advanced'])
+
+    def test_no_admin_fields_are_leaked(self):
+        self.client.force_authenticate(self.user)
+        res = self.client.get('/api/scan-levels/')
+        self.assertEqual(set(res.json()), {'basic', 'advanced'})
+        for tools in res.json().values():
+            self.assertTrue(all(isinstance(tool, str) for tool in tools))
+        for field in ('timeout_seconds', 'config', 'min_severity', 'enabled', 'secret'):
+            self.assertNotIn(field, res.content.decode())
+
+
 class PdfMarkdownTests(TestCase):
     SAMPLE = (
         "### Overview\n\n"
