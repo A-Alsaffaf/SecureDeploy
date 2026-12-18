@@ -122,6 +122,8 @@ Both run as your user, so the files belong to the same user as `TOOL_RUN_USER` (
 
 `ScanRule.config` is not read by the runner: each tool's options are fixed in `tool_runner.py`.
 
+Sandbox options, per-tool limits and the `sandbox_check` command: [docs/scan-sandbox.md](docs/scan-sandbox.md).
+
 ### Worker crash check (manual, WSL, `SCAN_RUNNER=docker`)
 
 1. Start a scan, and while it is `running` kill the worker (`Ctrl+C` twice, or `kill -9 <pid>`).
