@@ -2,7 +2,7 @@
 import hashlib
 import re
 
-from .tool_runner import read_json_output, read_jsonl_output
+from .tool_runner import read_json_output, read_jsonl_output, read_text_output
 
 TARGET_PREFIX = "/src/target/"
 SEVERITY_MAP = {
@@ -363,6 +363,66 @@ def parse_trivy(path):
                 if finding is not None and key not in seen:
                     seen.add(key)
                     findings.append(finding)
+
+    if len(errors) > MAX_PARSE_ERRORS:
+        errors = errors[:MAX_PARSE_ERRORS] + [_error("TooManyErrors", message="Additional errors were omitted.")]
+    return findings, errors
+
+
+# ------------------------------------------------------------------ ClamAV
+CLAMAV_FOUND_RE = re.compile(r"^(?P<path>.+): (?P<sig>\S+) FOUND$")
+CLAMAV_SUMMARY = "----------- SCAN SUMMARY -----------"
+CLAMAV_DESCRIPTION = "ClamAV detected a known malware signature in this file."
+CLAMAV_READER_ERRORS = {
+    "TooManyLines": "The ClamAV output was too long; the rest was not read.",
+    "LineTooLong": "A line of the ClamAV output was too long and was skipped.",
+}
+
+
+def parse_clamav(path):
+    """Return normalized findings and safe parse errors from one ClamAV log (clamscan -i)."""
+    lines, reader_errors = read_text_output(path)
+
+    # Reader errors keep their type (tasks.py marks the scan incomplete on them).
+    # TooManyLines goes first so the error cap can never drop it.
+    errors = [_error(item["type"], message=CLAMAV_READER_ERRORS[item["type"]])
+              for item in reader_errors
+              if isinstance(item, dict) and item.get("type") in CLAMAV_READER_ERRORS]
+    errors.sort(key=lambda e: e["type"] != "TooManyLines")
+
+    findings, seen = [], set()
+    for line in lines:
+        line = line.strip()
+        if line == CLAMAV_SUMMARY:
+            break                      # the summary block holds only counts
+        match = CLAMAV_FOUND_RE.match(line)
+        if match:
+            file = _relative(match.group("path"))
+            if file is None:
+                errors.append(_error("MalformedLine", message="A ClamAV result has a path outside the project."))
+                continue
+            signature = match.group("sig")
+            if (file, signature) in seen:
+                continue
+            seen.add((file, signature))
+            findings.append({
+                "tool": "clamav",
+                "rule_id": _text(f"clamav.{signature}", 255),
+                "title": _text(f"Malware detected: {signature}", 255),
+                "severity": "critical",
+                "cwe": "CWE-506",
+                "cwes": ["CWE-506"],
+                "cve": "",
+                "file": _text(file, 500),
+                "line": None,
+                "description": CLAMAV_DESCRIPTION,
+            })
+        elif line.startswith("LibClamAV Warning") or set(line) == {"-"}:
+            continue                   # the stale-database banner and separator lines
+        elif "ERROR" in line or line.startswith("WARNING:") or "Can't open" in line:
+            errors.append(_error("ClamAVError", message="ClamAV reported an error for a file."))
+        else:
+            errors.append(_error("MalformedLine", message="A line of the ClamAV output could not be parsed."))
 
     if len(errors) > MAX_PARSE_ERRORS:
         errors = errors[:MAX_PARSE_ERRORS] + [_error("TooManyErrors", message="Additional errors were omitted.")]
