@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { downloadScanReport, fetchOneScan, toolName } from '../../services/ScanServices'
 import ErrorList from '../../components/ErrorList'
+import ScanFindings from '../../components/ScanFindings'
 
 const POLL_MS = 3000
 const IN_PROGRESS = ['queued', 'running']
@@ -157,10 +158,9 @@ function ScanDetails() {
         )}
       </section>
 
-      {/* Findings table: issue #102 (Ammar Yaser) builds it here. Keep this section's id. */}
       <section id="scan-findings" aria-labelledby="scan-findings-title">
         <h2 id="scan-findings-title">Findings</h2>
-        <p>The findings table will appear here.</p>
+        {finished ? <ScanFindings scanId={scan.id} /> : <p>Findings will appear when the scan completes.</p>}
       </section>
     </>
   )

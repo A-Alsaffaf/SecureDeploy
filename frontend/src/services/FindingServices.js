@@ -1,5 +1,10 @@
 import api from './api'
 
+async function fetchScanFindings(scanId, filters) {
+    const response = await api.get(`/scans/${scanId}/findings/`, { params: filters })
+    return response.data
+}
+
 async function fetchOneFinding(findingId) {
     const response = await api.get(`/findings/${findingId}/`)
     return response.data
@@ -16,6 +21,7 @@ async function explainFinding(findingId) {
 }
 
 export {
+    fetchScanFindings,
     fetchOneFinding,
     updateFindingStatus,
     explainFinding,
