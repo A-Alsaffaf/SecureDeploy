@@ -2,13 +2,15 @@ from datetime import date, datetime, time, timedelta, timezone as datetime_timez
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
+from .finding_store import save_findings
 from .models import Feedback, Finding, Project, Scan
+from .owasp import CWE_TABLE, OWASP_NAMES, cwe_name, owasp_category
 
 User = get_user_model()
 
@@ -165,3 +167,149 @@ class AdminAnalyticsOverviewTests(APITestCase):
         for method in ['post', 'put', 'patch', 'delete']:
             with self.subTest(method=method):
                 self.assertEqual(getattr(self.client, method)(self.url, {}, format='json').status_code, 405)
+
+
+class CweLookupTests(SimpleTestCase):
+    def test_known_cwes_map_to_their_category(self):
+        self.assertEqual(owasp_category(['CWE-89']), 'A03:2021')
+        self.assertEqual(owasp_category(['CWE-798']), 'A07:2021')
+        self.assertEqual(owasp_category(['CWE-259']), 'A07:2021')
+
+    def test_unknown_cwes_stay_empty(self):
+        self.assertEqual(owasp_category(['CWE-506']), '')
+        self.assertEqual(owasp_category(['CWE-9999']), '')
+        self.assertEqual(owasp_category(['']), '')
+        self.assertEqual(owasp_category([]), '')
+
+    def test_first_cwe_with_a_category_wins(self):
+        self.assertEqual(owasp_category(['CWE-506', 'CWE-79', 'CWE-798']), 'A03:2021')
+
+    def test_names(self):
+        self.assertEqual(cwe_name('CWE-798'), 'Use of Hard-coded Credentials')
+        self.assertEqual(cwe_name('CWE-506'), 'Embedded Malicious Code')
+        self.assertEqual(cwe_name('CWE-9999'), '')
+
+    def test_every_category_in_the_table_has_a_name(self):
+        categories = {category for category, name in CWE_TABLE.values() if category}
+        self.assertEqual(categories, set(OWASP_NAMES))
+
+
+class SaveFindingsOwaspTests(TestCase):
+    def test_owasp_category_is_filled_when_findings_are_saved(self):
+        owner = User.objects.create_user(username='store-owner')
+        project = Project.objects.create(
+            owner=owner, name='Project', description='Store test', zip_file='projects/example.zip',
+        )
+        scan = Scan.objects.create(project=project)
+
+        save_findings(scan, 'semgrep', [
+            {'title': 'SQL', 'severity': 'high', 'cwe': 'CWE-89', 'cwes': ['CWE-89']},
+            {'title': 'Malware', 'severity': 'critical', 'cwe': 'CWE-506', 'cwes': ['CWE-506']},
+            {'title': 'Fallback', 'severity': 'low', 'cwe': 'CWE-506', 'cwes': ['CWE-506', 'CWE-798']},
+            {'title': 'No CWE', 'severity': 'info', 'cwe': '', 'cwes': []},
+        ])
+
+        saved = dict(Finding.objects.filter(scan=scan).values_list('title', 'owasp_category'))
+        self.assertEqual(saved, {
+            'SQL': 'A03:2021', 'Malware': '', 'Fallback': 'A07:2021', 'No CWE': '',
+        })
+
+
+class AdminAnalyticsCommonRisksTests(APITestCase):
+    def setUp(self):
+        self.url = reverse('admin-analytics-common-risks')
+
+    def make_staff(self):
+        staff = User.objects.create_user(username='risks-admin', is_staff=True)
+        self.client.force_authenticate(staff)
+        return staff
+
+    def make_scan(self, name):
+        owner = User.objects.create_user(username=f'{name}-owner')
+        project = Project.objects.create(
+            owner=owner, name=name, description='Risks test', zip_file='projects/example.zip',
+        )
+        return Scan.objects.create(project=project, status='completed')
+
+    def add_findings(self, scan, cwe, count):
+        for _ in range(count):
+            Finding.objects.create(
+                scan=scan, tool='semgrep', title='Finding', severity='high',
+                cwe=cwe, cwes=[cwe] if cwe else [], owasp_category=owasp_category([cwe]),
+            )
+
+    def test_counts_findings_and_projects_affected(self):
+        self.make_staff()
+        first = self.make_scan('first')
+        second_scan_same_project = Scan.objects.create(project=first.project, status='completed')
+        other = self.make_scan('other')
+        self.add_findings(first, 'CWE-798', 3)
+        self.add_findings(second_scan_same_project, 'CWE-798', 1)
+        self.add_findings(other, 'CWE-798', 1)
+        self.add_findings(other, 'CWE-89', 2)
+        self.add_findings(other, 'CWE-506', 1)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['top_cwes'], [
+            {'cwe': 'CWE-798', 'findings': 5, 'projects': 2, 'name': 'Use of Hard-coded Credentials'},
+            {'cwe': 'CWE-89', 'findings': 2, 'projects': 1, 'name': cwe_name('CWE-89')},
+            {'cwe': 'CWE-506', 'findings': 1, 'projects': 1, 'name': 'Embedded Malicious Code'},
+        ])
+        self.assertEqual(response.data['top_owasp_categories'], [
+            {'owasp_category': 'A07:2021', 'findings': 5, 'projects': 2,
+             'name': 'Identification and Authentication Failures'},
+            {'owasp_category': 'A03:2021', 'findings': 2, 'projects': 1, 'name': 'Injection'},
+        ])
+
+    def test_unknown_cwe_is_listed_with_an_empty_name(self):
+        self.make_staff()
+        self.add_findings(self.make_scan('unknown'), 'CWE-9999', 1)
+        response = self.client.get(self.url)
+        self.assertEqual(response.data['top_cwes'], [
+            {'cwe': 'CWE-9999', 'findings': 1, 'projects': 1, 'name': ''},
+        ])
+        self.assertEqual(response.data['top_owasp_categories'], [])
+
+    def test_findings_without_a_cwe_are_ignored(self):
+        self.make_staff()
+        self.add_findings(self.make_scan('no-cwe'), '', 3)
+        response = self.client.get(self.url)
+        self.assertEqual(response.data, {'top_cwes': [], 'top_owasp_categories': []})
+
+    def test_only_the_top_10_cwes_are_returned_most_common_first(self):
+        self.make_staff()
+        scan = self.make_scan('many')
+        for number in range(1, 13):
+            self.add_findings(scan, f'CWE-{9000 + number}', number)
+        response = self.client.get(self.url)
+        counts = [row['findings'] for row in response.data['top_cwes']]
+        self.assertEqual(counts, [12, 11, 10, 9, 8, 7, 6, 5, 4, 3])
+
+    def test_ties_are_sorted_by_cwe(self):
+        self.make_staff()
+        scan = self.make_scan('ties')
+        self.add_findings(scan, 'CWE-89', 1)
+        self.add_findings(scan, 'CWE-79', 1)
+        response = self.client.get(self.url)
+        self.assertEqual([row['cwe'] for row in response.data['top_cwes']], ['CWE-79', 'CWE-89'])
+
+    def test_normal_user_is_forbidden(self):
+        self.client.force_authenticate(User.objects.create_user(username='risks-user'))
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+
+    def test_signed_out_user_requires_authentication(self):
+        self.assertEqual(self.client.get(self.url).status_code, 401)
+
+    def test_endpoint_is_read_only(self):
+        self.make_staff()
+        self.assertEqual(self.client.post(self.url).status_code, 405)
+
+    def test_uses_a_fixed_number_of_queries(self):
+        self.make_staff()
+        scan = self.make_scan('queries')
+        self.add_findings(scan, 'CWE-89', 5)
+        self.add_findings(scan, 'CWE-798', 5)
+        with self.assertNumQueries(2):
+            self.client.get(self.url)
