@@ -5,10 +5,13 @@ from xml.sax.saxutils import escape
 
 from django.core.files.base import ContentFile
 from django.db import transaction
+from django.utils.timezone import localtime
+from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer
+from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from .models import Report
+from .scoring import count_by_severity
 
 HEADING = re.compile(r"^\s{0,3}(#{1,4})\s+(.*)$")
 BULLET = re.compile(r"^(\s*)[*-]\s+(.*)$")
@@ -17,6 +20,16 @@ RULE = re.compile(r"^\s*-{3,}\s*$")
 BOLD = re.compile(r"\*\*(.+?)\*\*")
 CODE = re.compile(r"`([^`]+)`")
 MAX_LEVEL = 4
+SEVERITIES = ["critical", "high", "medium", "low", "info"]
+MAX_DESCRIPTION = 300
+DETAIL_SEVERITIES = ("critical", "high")
+DETAILS_NOTE = ("Medium, low and info findings are listed in the table above; "
+                "open the finding in SecureDeploy for full details.")
+TABLE_STYLE = TableStyle([
+    ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+    ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
+    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+])
 
 
 def inline(text):
@@ -71,46 +84,135 @@ def markdown_to_flowables(text, styles):
     return flowables
 
 
+def scan_date(scan):
+    when = scan.finished_at or scan.started_at
+    return localtime(when).strftime("%d %b %Y, %H:%M %Z") if when else "Not started"
+
+
+def sorted_findings(scan):
+    rank = {severity: i for i, severity in enumerate(SEVERITIES)}
+    return sorted(scan.findings.all(),
+                  key=lambda f: (rank.get(f.severity, len(SEVERITIES)), f.file, f.pk))
+
+
+def tool_issues(scan):
+    issues = []
+    for tool, run in (scan.tool_runs or {}).get("tools", {}).items():
+        status = run.get("status")
+        if status in ("failed", "timed_out"):
+            detail = f"{run.get('message', '')} ({run.get('error_code', '')})"
+        elif status == "skipped":
+            detail = run.get("reason", "")
+        elif run.get("incomplete"):
+            status, detail = "incomplete", "Results incomplete (output limit reached)."
+        else:
+            continue
+        issues.append((tool, status.replace("_", " ").capitalize(), detail))
+    return issues
+
+
+def finding_groups(findings):
+    """One (first finding, count) per (tool, rule), in the order of the sorted findings."""
+    groups = {}
+    for f in findings:
+        key = (f.tool, f.rule_id or f.title)
+        if key in groups:
+            groups[key][1] += 1
+        else:
+            groups[key] = [f, 1]
+    return list(groups.values())
+
+
+def short(text, limit=MAX_DESCRIPTION):
+    text = (text or "").strip()
+    return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+def rule_cell(finding):
+    parts = [f"<b>{escape(finding.rule_id or finding.title)}</b>"]
+    if finding.rule_id:
+        parts.append(escape(finding.title))
+    if finding.cve:
+        parts.append(escape(f"CVE: {finding.cve}"))
+    if finding.cwe:
+        parts.append(escape(f"CWE: {finding.cwe}"))
+    return "<br/>".join(parts)
+
+
 def build_report_pdf(scan):
     buffer = BytesIO()
     styles = getSampleStyleSheet()
+    body = styles["BodyText"]
+    small = ParagraphStyle("cell", parent=body, fontSize=8, leading=10)
+    # Long paths and rule ids have no spaces, so let them break anywhere inside the cell.
+    wrap = ParagraphStyle("cell-wrap", parent=small, wordWrap="CJK")
     score = scan.score if scan.score is not None else "Unavailable"
 
     sections = [
         Paragraph(f"SecureDeploy scan {scan.pk}", styles["Title"]),
         Paragraph(escape(scan.project.name), styles["Heading2"]),
-        Paragraph(
-            f"Level: {scan.level} | Status: {scan.status} | Score: {score}",
-            styles["BodyText"],
-        ),
-        Paragraph("Findings", styles["Heading2"]),
+        Paragraph(escape(
+            f"Date: {scan_date(scan)} | Level: {scan.level} | Status: {scan.status} | Score: {score}"
+        ), body),
     ]
+    if scan.status == "partial" and scan.error:
+        sections.append(Paragraph(escape(scan.error), body))
 
-    findings = list(scan.findings.order_by("pk"))
-    summary = scan.ai_summary or "AI summary unavailable."
-    sections.insert(-1, Paragraph("AI-generated overview", styles["Heading2"]))
-    sections[-1:-1] = markdown_to_flowables(summary, styles)
-    if not findings:
-        sections.append(Paragraph("No findings recorded.", styles["BodyText"]))
+    sections.append(Paragraph("AI-generated overview", styles["Heading2"]))
+    sections.extend(markdown_to_flowables(scan.ai_summary or "AI summary unavailable.", styles))
 
-    for finding in findings:
-        title = f"{finding.severity.upper()} - {finding.title}"
-        sections.append(Paragraph(escape(title), styles["Heading3"]))
-        sections.append(
-            Paragraph(escape(finding.description), styles["BodyText"])
-        )
-        details = [
-            f"Finding #{finding.pk}", f"Tool: {finding.tool}",
-            f"Location: {finding.file}:{finding.line or ''}",
-        ]
-        if finding.cve:
-            details.append(f"CVE: {finding.cve}")
-        if finding.cwe:
-            details.append(f"CWE: {finding.cwe}")
-        sections.append(Paragraph(escape(" | ".join(details)), styles["BodyText"]))
-        if finding.ai_explanation:
-            sections.append(Paragraph("AI explanation", styles["Heading3"]))
-            sections.extend(markdown_to_flowables(finding.ai_explanation, styles))
+    counts = count_by_severity(scan)
+    sections.append(Paragraph("Findings by severity", styles["Heading2"]))
+    sections.append(Table(
+        [[s.capitalize() for s in SEVERITIES] + ["Total"],
+         [counts.get(s, 0) for s in SEVERITIES] + [sum(counts.values())]],
+        style=TABLE_STYLE,
+    ))
+
+    findings = sorted_findings(scan)
+    sections.append(Paragraph("Findings", styles["Heading2"]))
+    if findings:
+        rows = [[Paragraph(f"<b>{name}</b>", small) for name in ("Severity", "Tool", "Rule", "File", "Line")]]
+        for f in findings:
+            rows.append([
+                Paragraph(escape(f.severity), small),
+                Paragraph(escape(f.tool), wrap),
+                Paragraph(rule_cell(f), wrap),
+                Paragraph(escape(f.file), wrap),
+                Paragraph(str(f.line or ""), small),
+            ])
+        sections.append(Table(rows, colWidths=[50, 60, 188, 130, 40], repeatRows=1, style=TABLE_STYLE))
+
+        sections.append(Paragraph("Finding details", styles["Heading2"]))
+        for first, count in finding_groups(findings):
+            if first.severity not in DETAIL_SEVERITIES:
+                continue
+            heading = f"{first.severity.upper()} · {first.tool} · {first.rule_id or first.title}"
+            sections.append(Paragraph(escape(heading), styles["Heading3"]))
+            sections.append(Paragraph(f"<b>{escape(first.title)}</b>", body))
+            if first.description:
+                sections.append(Paragraph(escape(short(first.description)), body))
+            sections.append(Paragraph(f"Found in {count} place{'s' if count != 1 else ''}", body))
+        sections.append(Paragraph(DETAILS_NOTE, body))
+    else:
+        sections.append(Paragraph("No findings recorded.", body))
+
+    explained = [f for f in findings if f.ai_explanation]
+    if explained:
+        sections.append(Paragraph("AI explanations", styles["Heading2"]))
+        for f in explained:
+            sections.append(Paragraph(escape(f"Finding #{f.pk} - {f.rule_id or f.title}"), styles["Heading3"]))
+            sections.extend(markdown_to_flowables(f.ai_explanation, styles))
+
+    issues = tool_issues(scan)
+    sections.append(Paragraph("Appendix: tool errors", styles["Heading2"]))
+    if issues:
+        rows = [[Paragraph(f"<b>{name}</b>", small) for name in ("Tool", "Status", "Details")]]
+        rows += [[Paragraph(escape(t), small), Paragraph(escape(s), small), Paragraph(escape(d), wrap)]
+                 for t, s, d in issues]
+        sections.append(Table(rows, colWidths=[80, 70, 318], repeatRows=1, style=TABLE_STYLE))
+    else:
+        sections.append(Paragraph("All tools completed.", body))
 
     SimpleDocTemplate(buffer).build(sections)
     return ContentFile(buffer.getvalue())
