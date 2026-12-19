@@ -15,6 +15,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from celery.signals import worker_ready
 from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 
 from . import tasks, tool_runner
 from .models import Finding, Project, Report, Scan, ScanRule
@@ -2831,6 +2832,153 @@ class PdfMarkdownTests(TestCase):
         with patch("main_app.reports.Paragraph", wraps=Paragraph) as paragraph:
             self.build("Summary", "")
         self.assertNotIn("AI explanation", [c.args[0] for c in paragraph.call_args_list])
+
+
+class ReportPdfTests(TestCase):
+    TOOL_RUNS = {"tools": {
+        "semgrep": {"status": "completed", "incomplete": True},
+        "trivy": {"status": "failed", "error_code": "SD-TOOL-EXIT",
+                  "message": "The scan tool stopped with an error (exit code 2)."},
+        "clamav": {"status": "skipped", "reason": "no parser yet"},
+        "trufflehog": {"status": "completed"},
+    }}
+
+    def setUp(self):
+        owner = User.objects.create_user("pdf-owner")
+        project = Project.objects.create(owner=owner, name="PDF report", description="")
+        self.scan = Scan.objects.create(project=project, status="completed", score=80,
+                                        finished_at=timezone.now())
+
+    def add(self, severity, file="a.py", title="Example", **extra):
+        return Finding.objects.create(scan=self.scan, tool="semgrep", rule_id=f"rule.{severity}",
+                                      title=title, severity=severity, file=file, **extra)
+
+    def build(self):
+        from . import reports
+        with patch("main_app.reports.Paragraph", wraps=reports.Paragraph) as paragraph, \
+             patch("main_app.reports.Table", wraps=reports.Table) as table:
+            pdf = reports.build_report_pdf(self.scan).read()
+        self.assertTrue(pdf.startswith(b"%PDF-"))
+        texts = [c.args[0] for c in paragraph.call_args_list]
+        return texts, table.call_args_list
+
+    def test_completed_scan_with_findings_builds(self):
+        self.add("high")
+        texts, _ = self.build()
+        self.assertIn("All tools completed.", texts)
+        self.assertTrue(any(t.startswith("Date: ") and "Status: completed" in t for t in texts))
+
+    def test_no_findings_builds(self):
+        texts, tables = self.build()
+        self.assertIn("No findings recorded.", texts)
+        self.assertEqual(tables[0].args[0][1], [0, 0, 0, 0, 0, 0])
+
+    def test_partial_scan_shows_error_line_and_appendix(self):
+        self.scan.status = "partial"
+        self.scan.error = "Partial scan: trivy failed (SD-TOOL-EXIT)."
+        self.scan.tool_runs = self.TOOL_RUNS
+        self.scan.save()
+        texts, _ = self.build()
+        self.assertIn("Partial scan: trivy failed (SD-TOOL-EXIT).", texts)
+        self.assertIn("The scan tool stopped with an error (exit code 2). (SD-TOOL-EXIT)", texts)
+        self.assertIn("no parser yet", texts)
+        self.assertNotIn("All tools completed.", texts)
+
+    def test_completed_scan_has_no_error_line(self):
+        self.scan.error = "should not show"
+        self.scan.save()
+        texts, _ = self.build()
+        self.assertNotIn("should not show", texts)
+
+    def test_tool_issues(self):
+        from .reports import tool_issues
+        self.scan.tool_runs = self.TOOL_RUNS
+        self.assertEqual(tool_issues(self.scan), [
+            ("semgrep", "Incomplete", "Results incomplete (output limit reached)."),
+            ("trivy", "Failed", "The scan tool stopped with an error (exit code 2). (SD-TOOL-EXIT)"),
+            ("clamav", "Skipped", "no parser yet"),
+        ])
+        self.scan.tool_runs = {}
+        self.assertEqual(tool_issues(self.scan), [])
+
+    def test_summary_counts_and_total_counts_every_finding(self):
+        for severity in ("critical", "high", "high", "low", "info", "unknown"):
+            self.add(severity)
+        _, tables = self.build()
+        self.assertEqual(tables[0].args[0], [
+            ["Critical", "High", "Medium", "Low", "Info", "Total"],
+            [1, 2, 0, 1, 1, 6],
+        ])
+
+    def test_findings_table_has_one_row_per_finding_sorted_by_severity_then_file(self):
+        from .reports import sorted_findings
+        self.add("low", "a.py")
+        self.add("critical", "z.py")
+        self.add("critical", "b.py")
+        self.add("info", "a.py")
+        self.add("medium", "a.py")
+        self.assertEqual([(f.severity, f.file) for f in sorted_findings(self.scan)], [
+            ("critical", "b.py"), ("critical", "z.py"), ("medium", "a.py"), ("low", "a.py"), ("info", "a.py")])
+        _, tables = self.build()
+        findings_table = tables[1]
+        self.assertEqual(len(findings_table.args[0]), 6)
+        self.assertEqual(findings_table.kwargs["repeatRows"], 1)
+
+    def test_ai_explanations_only_for_findings_that_have_one(self):
+        self.add("high")
+        texts, _ = self.build()
+        self.assertNotIn("AI explanations", texts)
+        explained = self.add("low", ai_explanation="Fix it like this.")
+        texts, _ = self.build()
+        self.assertIn("AI explanations", texts)
+        self.assertIn(f"Finding #{explained.pk} - rule.low", texts)
+
+    def test_finding_details_one_entry_per_rule(self):
+        self.add("high", "a.py", description="Explains the high issue.")
+        self.add("high", "c.py", description="Second copy, not shown.")
+        Finding.objects.create(scan=self.scan, tool="trivy", rule_id=None, title="No rule id",
+                               severity="critical", description="Uses the title.")
+        texts, _ = self.build()
+        start = texts.index("Finding details")
+        headings = [t for t in texts[start:] if " · " in t]
+        self.assertEqual(headings, ["CRITICAL · trivy · No rule id", "HIGH · semgrep · rule.high"])
+        self.assertIn("Explains the high issue.", texts)
+        self.assertNotIn("Second copy, not shown.", texts)
+        self.assertIn("Found in 2 places", texts)
+        self.assertIn("Found in 1 place", texts)
+
+    def test_finding_details_only_critical_and_high_then_the_note(self):
+        from .reports import DETAILS_NOTE
+        for severity in ("critical", "high", "medium", "low", "info"):
+            self.add(severity, description=f"{severity} description")
+        texts, _ = self.build()
+        start = texts.index("Finding details")
+        headings = [t for t in texts[start:] if " · " in t]
+        self.assertEqual(headings, ["CRITICAL · semgrep · rule.critical", "HIGH · semgrep · rule.high"])
+        for severity in ("medium", "low", "info"):
+            self.assertNotIn(f"{severity} description", texts)
+        last_entry = max(i for i, t in enumerate(texts) if t.startswith("Found in "))
+        self.assertEqual(texts[last_entry + 1], DETAILS_NOTE)
+        self.assertTrue(DETAILS_NOTE.startswith("Medium, low and info findings are listed in the table above"))
+
+    def test_long_descriptions_are_cut_at_300(self):
+        self.add("high", description="word " * 400)
+        texts, _ = self.build()
+        description = next(t for t in texts if t.startswith("word "))
+        self.assertTrue(description.endswith("…"))
+        self.assertLessEqual(len(description), 301)
+        self.assertGreater(len(description), 290)
+
+    def test_markup_in_title_and_path_is_escaped(self):
+        self.add("high", file="<b>&</b>/" + "x" * 480, title="<script>&",
+                 description="<img src=x> & <para>")
+        texts, _ = self.build()
+        joined = "\n".join(texts)
+        self.assertIn("&lt;b&gt;&amp;&lt;/b&gt;", joined)
+        self.assertIn("&lt;script&gt;&amp;", joined)
+        self.assertIn("&lt;img src=x&gt; &amp; &lt;para&gt;", joined)
+        for raw in ("<b>&</b>", "<script>", "<img", "<para>"):
+            self.assertNotIn(raw, joined)
 
 
 TRIVY_FIXTURE = Path(__file__).resolve().parent / 'fixtures' / 'trivy_sample.json'
