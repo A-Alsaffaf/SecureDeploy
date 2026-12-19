@@ -1,0 +1,258 @@
+"""CWE lookup for the findings (issue #99).
+
+One entry per CWE: (OWASP Top 10 2021 category, CWE name).
+Source: the "List of Mapped CWEs" on each category page of
+https://owasp.org/Top10/ (2021 edition), names copied as written there.
+Full details of any CWE: https://cwe.mitre.org/data/definitions/<number>.html
+"""
+
+OWASP_NAMES = {
+    "A01:2021": "Broken Access Control",
+    "A02:2021": "Cryptographic Failures",
+    "A03:2021": "Injection",
+    "A04:2021": "Insecure Design",
+    "A05:2021": "Security Misconfiguration",
+    "A06:2021": "Vulnerable and Outdated Components",
+    "A07:2021": "Identification and Authentication Failures",
+    "A08:2021": "Software and Data Integrity Failures",
+    "A09:2021": "Security Logging and Monitoring Failures",
+    "A10:2021": "Server-Side Request Forgery",
+}
+
+# OWASP lists CWE-259 under both A02 and A07; we keep it in A07 only,
+# next to CWE-798 (hard-coded credentials).
+# A category of "" means the CWE is not in the OWASP Top 10 (2021).
+CWE_TABLE = {
+    # A01:2021 Broken Access Control
+    "CWE-22": ("A01:2021", "Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"),
+    "CWE-23": ("A01:2021", "Relative Path Traversal"),
+    "CWE-35": ("A01:2021", "Path Traversal: '.../...//'"),
+    "CWE-59": ("A01:2021", "Improper Link Resolution Before File Access ('Link Following')"),
+    "CWE-200": ("A01:2021", "Exposure of Sensitive Information to an Unauthorized Actor"),
+    "CWE-201": ("A01:2021", "Exposure of Sensitive Information Through Sent Data"),
+    "CWE-219": ("A01:2021", "Storage of File with Sensitive Data Under Web Root"),
+    "CWE-264": ("A01:2021", "Permissions, Privileges, and Access Controls (should no longer be used)"),
+    "CWE-275": ("A01:2021", "Permission Issues"),
+    "CWE-276": ("A01:2021", "Incorrect Default Permissions"),
+    "CWE-284": ("A01:2021", "Improper Access Control"),
+    "CWE-285": ("A01:2021", "Improper Authorization"),
+    "CWE-352": ("A01:2021", "Cross-Site Request Forgery (CSRF)"),
+    "CWE-359": ("A01:2021", "Exposure of Private Personal Information to an Unauthorized Actor"),
+    "CWE-377": ("A01:2021", "Insecure Temporary File"),
+    "CWE-402": ("A01:2021", "Transmission of Private Resources into a New Sphere ('Resource Leak')"),
+    "CWE-425": ("A01:2021", "Direct Request ('Forced Browsing')"),
+    "CWE-441": ("A01:2021", "Unintended Proxy or Intermediary ('Confused Deputy')"),
+    "CWE-497": ("A01:2021", "Exposure of Sensitive System Information to an Unauthorized Control Sphere"),
+    "CWE-538": ("A01:2021", "Insertion of Sensitive Information into Externally-Accessible File or Directory"),
+    "CWE-540": ("A01:2021", "Inclusion of Sensitive Information in Source Code"),
+    "CWE-548": ("A01:2021", "Exposure of Information Through Directory Listing"),
+    "CWE-552": ("A01:2021", "Files or Directories Accessible to External Parties"),
+    "CWE-566": ("A01:2021", "Authorization Bypass Through User-Controlled SQL Primary Key"),
+    "CWE-601": ("A01:2021", "URL Redirection to Untrusted Site ('Open Redirect')"),
+    "CWE-639": ("A01:2021", "Authorization Bypass Through User-Controlled Key"),
+    "CWE-651": ("A01:2021", "Exposure of WSDL File Containing Sensitive Information"),
+    "CWE-668": ("A01:2021", "Exposure of Resource to Wrong Sphere"),
+    "CWE-706": ("A01:2021", "Use of Incorrectly-Resolved Name or Reference"),
+    "CWE-862": ("A01:2021", "Missing Authorization"),
+    "CWE-863": ("A01:2021", "Incorrect Authorization"),
+    "CWE-913": ("A01:2021", "Improper Control of Dynamically-Managed Code Resources"),
+    "CWE-922": ("A01:2021", "Insecure Storage of Sensitive Information"),
+    "CWE-1275": ("A01:2021", "Sensitive Cookie with Improper SameSite Attribute"),
+
+    # A02:2021 Cryptographic Failures
+    "CWE-261": ("A02:2021", "Weak Encoding for Password"),
+    "CWE-296": ("A02:2021", "Improper Following of a Certificate's Chain of Trust"),
+    "CWE-310": ("A02:2021", "Cryptographic Issues"),
+    "CWE-319": ("A02:2021", "Cleartext Transmission of Sensitive Information"),
+    "CWE-321": ("A02:2021", "Use of Hard-coded Cryptographic Key"),
+    "CWE-322": ("A02:2021", "Key Exchange without Entity Authentication"),
+    "CWE-323": ("A02:2021", "Reusing a Nonce, Key Pair in Encryption"),
+    "CWE-324": ("A02:2021", "Use of a Key Past its Expiration Date"),
+    "CWE-325": ("A02:2021", "Missing Required Cryptographic Step"),
+    "CWE-326": ("A02:2021", "Inadequate Encryption Strength"),
+    "CWE-327": ("A02:2021", "Use of a Broken or Risky Cryptographic Algorithm"),
+    "CWE-328": ("A02:2021", "Reversible One-Way Hash"),
+    "CWE-329": ("A02:2021", "Not Using a Random IV with CBC Mode"),
+    "CWE-330": ("A02:2021", "Use of Insufficiently Random Values"),
+    "CWE-331": ("A02:2021", "Insufficient Entropy"),
+    "CWE-335": ("A02:2021", "Incorrect Usage of Seeds in Pseudo-Random Number Generator(PRNG)"),
+    "CWE-336": ("A02:2021", "Same Seed in Pseudo-Random Number Generator (PRNG)"),
+    "CWE-337": ("A02:2021", "Predictable Seed in Pseudo-Random Number Generator (PRNG)"),
+    "CWE-338": ("A02:2021", "Use of Cryptographically Weak Pseudo-Random Number Generator(PRNG)"),
+    "CWE-340": ("A02:2021", "Generation of Predictable Numbers or Identifiers"),
+    "CWE-347": ("A02:2021", "Improper Verification of Cryptographic Signature"),
+    "CWE-523": ("A02:2021", "Unprotected Transport of Credentials"),
+    "CWE-720": ("A02:2021", "OWASP Top Ten 2007 Category A9 - Insecure Communications"),
+    "CWE-757": ("A02:2021", "Selection of Less-Secure Algorithm During Negotiation('Algorithm Downgrade')"),
+    "CWE-759": ("A02:2021", "Use of a One-Way Hash without a Salt"),
+    "CWE-760": ("A02:2021", "Use of a One-Way Hash with a Predictable Salt"),
+    "CWE-780": ("A02:2021", "Use of RSA Algorithm without OAEP"),
+    "CWE-818": ("A02:2021", "Insufficient Transport Layer Protection"),
+    "CWE-916": ("A02:2021", "Use of Password Hash With Insufficient Computational Effort"),
+
+    # A03:2021 Injection
+    "CWE-20": ("A03:2021", "Improper Input Validation"),
+    "CWE-74": ("A03:2021", "Improper Neutralization of Special Elements in Output Used by a Downstream Component ('Injection')"),
+    "CWE-75": ("A03:2021", "Failure to Sanitize Special Elements into a Different Plane (Special Element Injection)"),
+    "CWE-77": ("A03:2021", "Improper Neutralization of Special Elements used in a Command ('Command Injection')"),
+    "CWE-78": ("A03:2021", "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"),
+    "CWE-79": ("A03:2021", "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"),
+    "CWE-80": ("A03:2021", "Improper Neutralization of Script-Related HTML Tags in a Web Page (Basic XSS)"),
+    "CWE-83": ("A03:2021", "Improper Neutralization of Script in Attributes in a Web Page"),
+    "CWE-87": ("A03:2021", "Improper Neutralization of Alternate XSS Syntax"),
+    "CWE-88": ("A03:2021", "Improper Neutralization of Argument Delimiters in a Command ('Argument Injection')"),
+    "CWE-89": ("A03:2021", "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"),
+    "CWE-90": ("A03:2021", "Improper Neutralization of Special Elements used in an LDAP Query ('LDAP Injection')"),
+    "CWE-91": ("A03:2021", "XML Injection (aka Blind XPath Injection)"),
+    "CWE-93": ("A03:2021", "Improper Neutralization of CRLF Sequences ('CRLF Injection')"),
+    "CWE-94": ("A03:2021", "Improper Control of Generation of Code ('Code Injection')"),
+    "CWE-95": ("A03:2021", "Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')"),
+    "CWE-96": ("A03:2021", "Improper Neutralization of Directives in Statically Saved Code ('Static Code Injection')"),
+    "CWE-97": ("A03:2021", "Improper Neutralization of Server-Side Includes (SSI) Within a Web Page"),
+    "CWE-98": ("A03:2021", "Improper Control of Filename for Include/Require Statement in PHP Program ('PHP Remote File Inclusion')"),
+    "CWE-99": ("A03:2021", "Improper Control of Resource Identifiers ('Resource Injection')"),
+    "CWE-100": ("A03:2021", "Deprecated: Was catch-all for input validation issues"),
+    "CWE-113": ("A03:2021", "Improper Neutralization of CRLF Sequences in HTTP Headers ('HTTP Response Splitting')"),
+    "CWE-116": ("A03:2021", "Improper Encoding or Escaping of Output"),
+    "CWE-138": ("A03:2021", "Improper Neutralization of Special Elements"),
+    "CWE-184": ("A03:2021", "Incomplete List of Disallowed Inputs"),
+    "CWE-470": ("A03:2021", "Use of Externally-Controlled Input to Select Classes or Code ('Unsafe Reflection')"),
+    "CWE-471": ("A03:2021", "Modification of Assumed-Immutable Data (MAID)"),
+    "CWE-564": ("A03:2021", "SQL Injection: Hibernate"),
+    "CWE-610": ("A03:2021", "Externally Controlled Reference to a Resource in Another Sphere"),
+    "CWE-643": ("A03:2021", "Improper Neutralization of Data within XPath Expressions ('XPath Injection')"),
+    "CWE-644": ("A03:2021", "Improper Neutralization of HTTP Headers for Scripting Syntax"),
+    "CWE-652": ("A03:2021", "Improper Neutralization of Data within XQuery Expressions ('XQuery Injection')"),
+    "CWE-917": ("A03:2021", "Improper Neutralization of Special Elements used in an Expression Language Statement ('Expression Language Injection')"),
+
+    # A04:2021 Insecure Design
+    "CWE-73": ("A04:2021", "External Control of File Name or Path"),
+    "CWE-183": ("A04:2021", "Permissive List of Allowed Inputs"),
+    "CWE-209": ("A04:2021", "Generation of Error Message Containing Sensitive Information"),
+    "CWE-213": ("A04:2021", "Exposure of Sensitive Information Due to Incompatible Policies"),
+    "CWE-235": ("A04:2021", "Improper Handling of Extra Parameters"),
+    "CWE-256": ("A04:2021", "Unprotected Storage of Credentials"),
+    "CWE-257": ("A04:2021", "Storing Passwords in a Recoverable Format"),
+    "CWE-266": ("A04:2021", "Incorrect Privilege Assignment"),
+    "CWE-269": ("A04:2021", "Improper Privilege Management"),
+    "CWE-280": ("A04:2021", "Improper Handling of Insufficient Permissions or Privileges"),
+    "CWE-311": ("A04:2021", "Missing Encryption of Sensitive Data"),
+    "CWE-312": ("A04:2021", "Cleartext Storage of Sensitive Information"),
+    "CWE-313": ("A04:2021", "Cleartext Storage in a File or on Disk"),
+    "CWE-316": ("A04:2021", "Cleartext Storage of Sensitive Information in Memory"),
+    "CWE-419": ("A04:2021", "Unprotected Primary Channel"),
+    "CWE-430": ("A04:2021", "Deployment of Wrong Handler"),
+    "CWE-434": ("A04:2021", "Unrestricted Upload of File with Dangerous Type"),
+    "CWE-444": ("A04:2021", "Inconsistent Interpretation of HTTP Requests ('HTTP Request Smuggling')"),
+    "CWE-451": ("A04:2021", "User Interface (UI) Misrepresentation of Critical Information"),
+    "CWE-472": ("A04:2021", "External Control of Assumed-Immutable Web Parameter"),
+    "CWE-501": ("A04:2021", "Trust Boundary Violation"),
+    "CWE-522": ("A04:2021", "Insufficiently Protected Credentials"),
+    "CWE-525": ("A04:2021", "Use of Web Browser Cache Containing Sensitive Information"),
+    "CWE-539": ("A04:2021", "Use of Persistent Cookies Containing Sensitive Information"),
+    "CWE-579": ("A04:2021", "J2EE Bad Practices: Non-serializable Object Stored in Session"),
+    "CWE-598": ("A04:2021", "Use of GET Request Method With Sensitive Query Strings"),
+    "CWE-602": ("A04:2021", "Client-Side Enforcement of Server-Side Security"),
+    "CWE-642": ("A04:2021", "External Control of Critical State Data"),
+    "CWE-646": ("A04:2021", "Reliance on File Name or Extension of Externally-Supplied File"),
+    "CWE-650": ("A04:2021", "Trusting HTTP Permission Methods on the Server Side"),
+    "CWE-653": ("A04:2021", "Insufficient Compartmentalization"),
+    "CWE-656": ("A04:2021", "Reliance on Security Through Obscurity"),
+    "CWE-657": ("A04:2021", "Violation of Secure Design Principles"),
+    "CWE-799": ("A04:2021", "Improper Control of Interaction Frequency"),
+    "CWE-807": ("A04:2021", "Reliance on Untrusted Inputs in a Security Decision"),
+    "CWE-840": ("A04:2021", "Business Logic Errors"),
+    "CWE-841": ("A04:2021", "Improper Enforcement of Behavioral Workflow"),
+    "CWE-927": ("A04:2021", "Use of Implicit Intent for Sensitive Communication"),
+    "CWE-1021": ("A04:2021", "Improper Restriction of Rendered UI Layers or Frames"),
+    "CWE-1173": ("A04:2021", "Improper Use of Validation Framework"),
+
+    # A05:2021 Security Misconfiguration
+    "CWE-2": ("A05:2021", "7PK - Environment"),
+    "CWE-11": ("A05:2021", "ASP.NET Misconfiguration: Creating Debug Binary"),
+    "CWE-13": ("A05:2021", "ASP.NET Misconfiguration: Password in Configuration File"),
+    "CWE-15": ("A05:2021", "External Control of System or Configuration Setting"),
+    "CWE-16": ("A05:2021", "Configuration"),
+    "CWE-260": ("A05:2021", "Password in Configuration File"),
+    "CWE-315": ("A05:2021", "Cleartext Storage of Sensitive Information in a Cookie"),
+    "CWE-520": ("A05:2021", ".NET Misconfiguration: Use of Impersonation"),
+    "CWE-526": ("A05:2021", "Exposure of Sensitive Information Through Environmental Variables"),
+    "CWE-537": ("A05:2021", "Java Runtime Error Message Containing Sensitive Information"),
+    "CWE-541": ("A05:2021", "Inclusion of Sensitive Information in an Include File"),
+    "CWE-547": ("A05:2021", "Use of Hard-coded, Security-relevant Constants"),
+    "CWE-611": ("A05:2021", "Improper Restriction of XML External Entity Reference"),
+    "CWE-614": ("A05:2021", "Sensitive Cookie in HTTPS Session Without 'Secure' Attribute"),
+    "CWE-756": ("A05:2021", "Missing Custom Error Page"),
+    "CWE-776": ("A05:2021", "Improper Restriction of Recursive Entity References in DTDs ('XML Entity Expansion')"),
+    "CWE-942": ("A05:2021", "Permissive Cross-domain Policy with Untrusted Domains"),
+    "CWE-1004": ("A05:2021", "Sensitive Cookie Without 'HttpOnly' Flag"),
+    "CWE-1032": ("A05:2021", "OWASP Top Ten 2017 Category A6 - Security Misconfiguration"),
+    "CWE-1174": ("A05:2021", "ASP.NET Misconfiguration: Improper Model Validation"),
+
+    # A06:2021 Vulnerable and Outdated Components
+    "CWE-937": ("A06:2021", "OWASP Top 10 2013: Using Components with Known Vulnerabilities"),
+    "CWE-1035": ("A06:2021", "2017 Top 10 A9: Using Components with Known Vulnerabilities"),
+    "CWE-1104": ("A06:2021", "Use of Unmaintained Third Party Components"),
+
+    # A07:2021 Identification and Authentication Failures
+    "CWE-255": ("A07:2021", "Credentials Management Errors"),
+    "CWE-259": ("A07:2021", "Use of Hard-coded Password"),
+    "CWE-287": ("A07:2021", "Improper Authentication"),
+    "CWE-288": ("A07:2021", "Authentication Bypass Using an Alternate Path or Channel"),
+    "CWE-290": ("A07:2021", "Authentication Bypass by Spoofing"),
+    "CWE-294": ("A07:2021", "Authentication Bypass by Capture-replay"),
+    "CWE-295": ("A07:2021", "Improper Certificate Validation"),
+    "CWE-297": ("A07:2021", "Improper Validation of Certificate with Host Mismatch"),
+    "CWE-300": ("A07:2021", "Channel Accessible by Non-Endpoint"),
+    "CWE-302": ("A07:2021", "Authentication Bypass by Assumed-Immutable Data"),
+    "CWE-304": ("A07:2021", "Missing Critical Step in Authentication"),
+    "CWE-306": ("A07:2021", "Missing Authentication for Critical Function"),
+    "CWE-307": ("A07:2021", "Improper Restriction of Excessive Authentication Attempts"),
+    "CWE-346": ("A07:2021", "Origin Validation Error"),
+    "CWE-384": ("A07:2021", "Session Fixation"),
+    "CWE-521": ("A07:2021", "Weak Password Requirements"),
+    "CWE-613": ("A07:2021", "Insufficient Session Expiration"),
+    "CWE-620": ("A07:2021", "Unverified Password Change"),
+    "CWE-640": ("A07:2021", "Weak Password Recovery Mechanism for Forgotten Password"),
+    "CWE-798": ("A07:2021", "Use of Hard-coded Credentials"),
+    "CWE-940": ("A07:2021", "Improper Verification of Source of a Communication Channel"),
+    "CWE-1216": ("A07:2021", "Lockout Mechanism Errors"),
+
+    # A08:2021 Software and Data Integrity Failures
+    "CWE-345": ("A08:2021", "Insufficient Verification of Data Authenticity"),
+    "CWE-353": ("A08:2021", "Missing Support for Integrity Check"),
+    "CWE-426": ("A08:2021", "Untrusted Search Path"),
+    "CWE-494": ("A08:2021", "Download of Code Without Integrity Check"),
+    "CWE-502": ("A08:2021", "Deserialization of Untrusted Data"),
+    "CWE-565": ("A08:2021", "Reliance on Cookies without Validation and Integrity Checking"),
+    "CWE-784": ("A08:2021", "Reliance on Cookies without Validation and Integrity Checking in a Security Decision"),
+    "CWE-829": ("A08:2021", "Inclusion of Functionality from Untrusted Control Sphere"),
+    "CWE-830": ("A08:2021", "Inclusion of Web Functionality from an Untrusted Source"),
+    "CWE-915": ("A08:2021", "Improperly Controlled Modification of Dynamically-Determined Object Attributes"),
+
+    # A09:2021 Security Logging and Monitoring Failures
+    "CWE-117": ("A09:2021", "Improper Output Neutralization for Logs"),
+    "CWE-223": ("A09:2021", "Omission of Security-relevant Information"),
+    "CWE-532": ("A09:2021", "Insertion of Sensitive Information into Log File"),
+    "CWE-778": ("A09:2021", "Insufficient Logging"),
+
+    # A10:2021 Server-Side Request Forgery
+    "CWE-918": ("A10:2021", "Server-Side Request Forgery (SSRF)"),
+
+    # Not in the OWASP Top 10 (2021); ClamAV reports it
+    "CWE-506": ("", "Embedded Malicious Code"),
+}
+
+
+def owasp_category(cwe_ids):
+    """Return the OWASP 2021 code of the first CWE that has one, or "" if none does."""
+    for cwe in cwe_ids:
+        category = CWE_TABLE.get(cwe, ("", ""))[0]
+        if category:
+            return category
+    return ""
+
+
+def cwe_name(cwe):
+    """Return the name of a CWE, or "" if it is not in the table."""
+    return CWE_TABLE.get(cwe, ("", ""))[1]

@@ -17,6 +17,7 @@ urlpatterns = [
     path('auth/me/', views.me),
     path('dashboard/', views.DashboardView.as_view()),
     path('admin/analytics/overview/', views.AdminAnalyticsOverviewView.as_view(), name='admin-analytics-overview'),
+    path('admin/analytics/common-risks/', views.AdminAnalyticsCommonRisksView.as_view(), name='admin-analytics-common-risks'),
     path('scan-rules/', views.ScanRuleListView.as_view()),
     path('scan-rules/<int:pk>/', views.ScanRuleUpdateView.as_view()),
     path('scan-levels/', views.ScanLevelsView.as_view(), name='scan-levels'),

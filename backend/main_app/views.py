@@ -46,6 +46,7 @@ from .serializers import (
 )
 from .models import Finding, Report, Scan, ScanRule, Feedback, Project, User
 from .tasks import run_scan
+from .owasp import OWASP_NAMES, cwe_name
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
 
@@ -484,4 +485,31 @@ class AdminAnalyticsOverviewView(APIView):
             'findings_by_severity': finding_counts,
             'average_feedback_rating': rating['average'] if rating['average'] is not None else 0,
             'scans_per_day': scans_per_day,
+        })
+
+
+class AdminAnalyticsCommonRisksView(APIView):
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request):
+        counts = {'findings': Count('id'), 'projects': Count('scan__project', distinct=True)}
+        top_cwes = (
+            Finding.objects.exclude(cwe='')
+            .values('cwe')
+            .annotate(**counts)
+            .order_by('-findings', 'cwe')[:10]
+        )
+        top_owasp = (
+            Finding.objects.exclude(owasp_category='')
+            .values('owasp_category')
+            .annotate(**counts)
+            .order_by('-findings', 'owasp_category')
+        )
+        return Response({
+            'top_cwes': [
+                {**row, 'name': cwe_name(row['cwe'])} for row in top_cwes
+            ],
+            'top_owasp_categories': [
+                {**row, 'name': OWASP_NAMES.get(row['owasp_category'], '')} for row in top_owasp
+            ],
         })

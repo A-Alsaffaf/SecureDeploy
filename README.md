@@ -266,6 +266,7 @@ Each scan has at most one report (`reports.scan_id` is unique).
 | Method | Route | Description | Access | Status |
 | --- | --- | --- | --- | --- |
 | GET | `/api/admin/analytics/overview/` | Platform totals, scan statuses, finding severities, average rating, and scans per day | Admin (`is_staff`) | Implemented |
+| GET | `/api/admin/analytics/common-risks/` | Top 10 CWEs and OWASP Top 10 (2021) categories, each with its name, finding count and number of projects affected | Admin (`is_staff`) | Implemented |
 
 This endpoint supplies page 14 with one platform-wide response, including records belonging to every user. It returns `401` when signed out and `403` for authenticated non-staff users.
 
