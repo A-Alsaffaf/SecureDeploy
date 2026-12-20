@@ -11,6 +11,7 @@ from .models import Finding, Report, Scan, ScanRule, Project, Feedback
 import zipfile
 import rarfile
 from .workspace import DEFAULT_LIMITS
+from .tool_runner import TOOLS
 
 User = get_user_model()
 
@@ -68,6 +69,24 @@ class ScanRuleSerializer(serializers.ModelSerializer):
             "min_severity",
         ]
         read_only_fields = ["id", "tool", "level"]
+
+    def validate(self, attrs):
+        rule = self.instance
+        level = attrs.get("level", rule.level if rule else None)
+        enabled = attrs.get("enabled", rule.enabled if rule else False)
+        timeout = attrs.get("timeout_seconds", rule.timeout_seconds if rule else 0)
+        if enabled:
+            # Same ceiling as tool_runner: all enabled tools of a level must finish inside one Celery task.
+            limit = getattr(settings, "CELERY_TASK_SOFT_TIME_LIMIT", 600) - 30
+            others = ScanRule.objects.filter(level=level, enabled=True)
+            if rule:
+                others = others.exclude(pk=rule.pk)
+            total = sum(others.values_list("timeout_seconds", flat=True)) + timeout
+            if total > limit:
+                raise serializers.ValidationError(
+                    f"Enabled tools for the {level} level would total {total} s; the limit is {limit} s."
+                )
+        return attrs
 
 
         
@@ -130,6 +149,18 @@ class ProjectSerializer(serializers.ModelSerializer):
 class ScanRuleCreateSerializer(ScanRuleSerializer):
     class Meta(ScanRuleSerializer.Meta):
         read_only_fields = ["id"]
+        # The duplicate check is in validate() so it comes back as a field error.
+        validators = []
+
+    def validate_tool(self, value):
+        if value not in TOOLS:
+            raise serializers.ValidationError(f"Unknown tool. Choose one of: {', '.join(sorted(TOOLS))}.")
+        return value
+
+    def validate(self, attrs):
+        if ScanRule.objects.filter(tool=attrs["tool"], level=attrs["level"]).exists():
+            raise serializers.ValidationError({"tool": "A rule for this tool and level already exists."})
+        return super().validate(attrs)
 
 
 class ReportSerializer(serializers.ModelSerializer):

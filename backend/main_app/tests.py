@@ -2748,6 +2748,88 @@ class ScanLevelsTests(APITestCase):
             self.assertNotIn(field, res.content.decode())
 
 
+class ScanRuleAdminTests(APITestCase):
+    URL = '/api/scan-rules/'
+
+    def setUp(self):
+        self.admin = User.objects.create_user('rules-admin', password=PW, is_staff=True)
+        self.user = User.objects.create_user('rules-user', password=PW)
+        self.semgrep = ScanRule.objects.create(tool='semgrep', level='advanced', enabled=True,
+                                               timeout_seconds=300, min_severity='info',
+                                               config={'keep': 'me'})
+        self.client.force_authenticate(self.admin)
+
+    def new(self, **over):
+        data = {'tool': 'trivy', 'level': 'advanced', 'enabled': True, 'timeout_seconds': 90,
+                'min_severity': 'info'}
+        data.update(over)
+        return self.client.post(self.URL, data, format='json')
+
+    def put(self, rule, **over):
+        data = {'enabled': rule.enabled, 'timeout_seconds': rule.timeout_seconds,
+                'min_severity': rule.min_severity}
+        data.update(over)
+        return self.client.put(f'{self.URL}{rule.pk}/', data, format='json')
+
+    def test_signed_out_gets_401(self):
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get(self.URL).status_code, 401)
+
+    def test_normal_user_gets_403(self):
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.client.get(self.URL).status_code, 403)
+        self.assertEqual(self.new().status_code, 403)
+
+    def test_create_and_toggle_keep_config(self):
+        res = self.new()
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual((res.data['tool'], res.data['enabled']), ('trivy', True))
+        res = self.put(self.semgrep, enabled=False)
+        self.assertEqual(res.status_code, 200)
+        self.semgrep.refresh_from_db()
+        self.assertEqual((self.semgrep.enabled, self.semgrep.config), (False, {'keep': 'me'}))
+
+    def test_unknown_tool_is_a_field_error(self):
+        res = self.new(tool='bandit')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('Unknown tool', str(res.data['tool']))
+
+    def test_duplicate_tool_and_level_is_a_field_error(self):
+        res = self.new(tool='semgrep')
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.data['tool'], ['A rule for this tool and level already exists.'])
+        self.assertNotIn('non_field_errors', res.data)
+        self.assertEqual(self.new(tool='semgrep', level='basic').status_code, 201)
+
+    def test_over_budget_create_is_refused(self):
+        res = self.new(timeout_seconds=300)
+        self.assertEqual(res.status_code, 400)
+        message = str(res.data['non_field_errors'])
+        self.assertIn('600 s', message)
+        self.assertIn('570 s', message)
+        self.assertFalse(ScanRule.objects.filter(tool='trivy').exists())
+
+    def test_over_budget_update_is_refused(self):
+        trivy = ScanRule.objects.create(tool='trivy', level='advanced', enabled=False,
+                                        timeout_seconds=300, min_severity='info')
+        self.assertEqual(self.put(trivy, enabled=True).status_code, 400)
+        self.assertEqual(self.put(self.semgrep, timeout_seconds=571).status_code, 400)
+        self.assertEqual(self.put(self.semgrep, timeout_seconds=570).status_code, 200)
+        trivy.refresh_from_db()
+        self.assertFalse(trivy.enabled)
+
+    def test_disabled_rules_are_not_counted(self):
+        ScanRule.objects.create(tool='clamav', level='advanced', enabled=False,
+                                timeout_seconds=900, min_severity='info')
+        self.assertEqual(self.new(timeout_seconds=270).status_code, 201)
+        self.assertEqual(self.new(tool='trufflehog', enabled=False, timeout_seconds=900).status_code, 201)
+
+    def test_timeout_above_900_is_refused(self):
+        res = self.put(self.semgrep, timeout_seconds=950)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('timeout_seconds', res.data)
+
+
 class PdfMarkdownTests(TestCase):
     SAMPLE = (
         "### Overview\n\n"
