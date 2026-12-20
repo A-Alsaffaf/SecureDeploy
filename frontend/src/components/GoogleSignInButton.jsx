@@ -65,10 +65,10 @@ function GoogleSignInButton({ setUser, onPendingChange }) {
     }
   }, [clientId, setUser, navigate, onPendingChange, from])
 
-  if (!clientId) return <p>Google sign-in is currently unavailable. You can still use your username and password.</p>
+  if (!clientId) return <p className="muted google-signin">Google sign-in is currently unavailable. You can still use your username and password.</p>
 
   return (
-    <div>
+    <div className="google-signin">
       <ErrorList errors={errors} />
       {loading && <p role="status">Loading Google sign-in...</p>}
       {pending && <p role="status">Signing in with Google...</p>}

@@ -1,8 +1,8 @@
 function ProjectAnalysis() {
   return (
-    <section>
+    <section className="page">
       <h1>Project analysis</h1>
-      <p>Platform-wide severity breakdowns, findings per tool, and score trends will appear here.</p>
+      <p className="card empty">Platform-wide severity breakdowns, findings per tool, and score trends will appear here.</p>
     </section>
   )
 }

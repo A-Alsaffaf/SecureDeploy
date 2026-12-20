@@ -1,0 +1,67 @@
+.auth-card {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  max-width: 400px;
+  margin-top: 32px;
+  padding: 32px;
+  align-self: center;
+}
+
+.auth-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auth-title {
+  margin: 0;
+  font-size: 26px;
+}
+
+.auth-sub,
+.auth-foot,
+.auth-card .error {
+  margin: 0;
+}
+
+.auth-foot {
+  text-align: center;
+}
+
+.auth-or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.auth-or::before,
+.auth-or::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.google-signin {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  text-align: center;
+}
+
+/* Without this the dark page colour scheme paints a white box behind Google's iframe. */
+.google-signin iframe {
+  color-scheme: light;
+}
+
+@media (max-width: 600px) {
+  .auth-card {
+    margin-top: 8px;
+    padding: 24px 20px;
+  }
+}

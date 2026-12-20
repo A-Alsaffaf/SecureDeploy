@@ -1,0 +1,29 @@
+.review-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.review-item .item-main {
+  flex: 999 1 420px;
+}
+
+.review-side {
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.review-side > * {
+  margin: 0;
+}
+
+.review-side form {
+  gap: 10px;
+}
+
+.review-side .btn {
+  justify-self: start;
+}

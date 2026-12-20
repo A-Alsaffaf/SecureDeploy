@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router'
 import { signIn, getAuthDestination } from '../../services/AuthServices'
 import ErrorList from '../../components/ErrorList'
 import GoogleSignInButton from '../../components/GoogleSignInButton'
+import './Auth.css'
 
 function SignIn({ setUser }) {
   const navigate = useNavigate()
@@ -38,12 +39,16 @@ function SignIn({ setUser }) {
 
   return (
     <section className="card auth-card">
-      <h1>Log in</h1>
+      <div className="auth-head">
+        <h1 className="auth-title">Log in</h1>
+        <p className="muted auth-sub">Welcome back. Log in to see your projects and scans.</p>
+      </div>
       <ErrorList errors={errors} />
       <form onSubmit={handleSubmit}>
-        <div>
+        <div className="f">
           <label htmlFor="username">Username</label>
           <input
+            className="in"
             id="username"
             type="text"
             name="username"
@@ -53,9 +58,10 @@ function SignIn({ setUser }) {
             autoComplete="username"
           />
         </div>
-        <div>
+        <div className="f">
           <label htmlFor="password">Password</label>
           <input
+            className="in"
             id="password"
             type="password"
             name="password"
@@ -65,10 +71,15 @@ function SignIn({ setUser }) {
             autoComplete="current-password"
           />
         </div>
-        <button type="submit" disabled={pending || googlePending}>{pending ? 'Logging in...' : 'Log in'}</button>
+        <button className="btn btn-p" type="submit" disabled={pending || googlePending}>{pending ? 'Logging in...' : 'Log in'}</button>
       </form>
-      {!pending && <GoogleSignInButton setUser={setUser} onPendingChange={setGooglePending} />}
-      <p>Don&apos;t have an account? <Link to="/signup">Sign up</Link>.</p>
+      {!pending && (
+        <>
+          <div className="auth-or" aria-hidden="true"><span className="muted">OR</span></div>
+          <GoogleSignInButton setUser={setUser} onPendingChange={setGooglePending} />
+        </>
+      )}
+      <p className="muted auth-foot">Don&apos;t have an account? <Link to="/signup">Sign up</Link>.</p>
     </section>
   )
 }

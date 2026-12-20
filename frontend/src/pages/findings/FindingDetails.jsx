@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { fetchOneFinding, updateFindingStatus, explainFinding } from '../../services/FindingServices'
 import ErrorList from '../../components/ErrorList'
+import AiText from '../../components/common/AiText'
+import SeverityBadge from '../../components/common/SeverityBadge'
+import './FindingDetails.css'
 
 function FindingDetails() {
   const { findingId } = useParams()
@@ -85,43 +88,46 @@ function FindingDetails() {
   if (loading) return <p role="status">Loading finding...</p>
   if (errors) {
     return (
-      <section>
+      <section className="page">
         <h1>Finding detail</h1>
         <ErrorList errors={errors} />
-        <button type="button" onClick={() => setReload(reload + 1)}>Try again</button>{' '}
-        <Link to="/projects">Back to projects</Link>
+        <p className="actions">
+          <button className="btn" type="button" onClick={() => setReload(reload + 1)}>Try again</button>{' '}
+          <Link className="btn" to="/projects">Back to projects</Link>
+        </p>
       </section>
     )
   }
 
   return (
-    <>
-      <section>
+    <div className="finding-layout">
+      <section className="stack finding-info">
         <h1>{finding.title}</h1>
-        <p><Link to={`/scans/${finding.scan}`}>Back to scan #{finding.scan}</Link></p>
-        <dl>
-          <dt>Severity</dt><dd>{finding.severity}</dd>
+        <p><Link className="btn btn-s" to={`/scans/${finding.scan}`}>Back to scan #{finding.scan}</Link></p>
+        <dl className="card finding-facts">
+          <dt>Severity</dt><dd><SeverityBadge severity={finding.severity} /></dd>
           <dt>Status</dt><dd>{finding.status}</dd>
           <dt>Tool</dt><dd>{finding.tool}</dd>
-          <dt>Rule</dt><dd>{finding.rule_id || 'Not available'}</dd>
+          <dt>Rule</dt><dd className="mono">{finding.rule_id || 'Not available'}</dd>
           <dt>CWE</dt><dd>{finding.cwes?.length ? finding.cwes.join(', ') : finding.cwe || 'Not available'}</dd>
           <dt>OWASP category</dt><dd>{finding.owasp_category || 'Not available'}</dd>
           <dt>CVE</dt><dd>{finding.cve || 'Not available'}</dd>
-          <dt>File</dt><dd>{finding.file || 'Not available'}</dd>
-          <dt>Line</dt><dd>{finding.line ?? 'Not available'}</dd>
+          <dt>File</dt><dd className="mono">{finding.file || 'Not available'}</dd>
+          <dt>Line</dt><dd className="mono">{finding.line ?? 'Not available'}</dd>
         </dl>
         <h2>Description</h2>
-        <p>{finding.description || 'No description is available.'}</p>
+        <p className="finding-text">{finding.description || 'No description is available.'}</p>
       </section>
 
-      <section aria-labelledby="finding-status-title">
+      <section className="card stack finding-status" aria-labelledby="finding-status-title">
         <h2 id="finding-status-title">Update status</h2>
         <ErrorList errors={statusErrors} />
-        {message && <p role="status">{message}</p>}
+        {message && <p className="success" role="status">{message}</p>}
         <form onSubmit={handleSubmit}>
-          <div>
+          <div className="f">
             <label htmlFor="status">Status</label>
             <select
+              className="in"
               id="status"
               name="status"
               value={formData.status}
@@ -134,22 +140,22 @@ function FindingDetails() {
               <option value="accepted_risk">Accepted risk</option>
             </select>
           </div>
-          <button type="submit" disabled={submitting || formData.status === finding.status}>{submitting ? 'Saving...' : 'Save status'}</button>
+          <button className="btn btn-p" type="submit" disabled={submitting || formData.status === finding.status}>{submitting ? 'Saving...' : 'Save status'}</button>
         </form>
       </section>
 
-      <section aria-labelledby="finding-explanation-title">
+      <section className="card stack finding-explanation" aria-labelledby="finding-explanation-title">
         <h2 id="finding-explanation-title">AI explanation</h2>
         <ErrorList errors={explanationErrors} />
         {finding.ai_explanation ? (
-          finding.ai_explanation.split(/\n\s*\n/).map((paragraph, index) => <p key={index}>{paragraph}</p>)
+          <AiText text={finding.ai_explanation} />
         ) : (
-          <p>No explanation yet. Request one for guidance on this finding and its remediation.</p>
+          <p className="muted">No explanation yet. Request one for guidance on this finding and its remediation.</p>
         )}
-        {!finding.ai_explanation && <button type="button" onClick={handleExplain} disabled={explaining}>{explaining ? 'Explaining...' : 'Explain this finding'}</button>}
+        {!finding.ai_explanation && <button className="btn" type="button" onClick={handleExplain} disabled={explaining}>{explaining ? 'Explaining...' : 'Explain this finding'}</button>}
         {explaining && <p role="status">Requesting an explanation...</p>}
       </section>
-    </>
+    </div>
   )
 }
 

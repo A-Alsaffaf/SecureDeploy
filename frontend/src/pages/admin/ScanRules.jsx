@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react'
 import { createScanRule, deleteScanRule, fetchScanRules, updateScanRule } from '../../services/ScanRuleServices'
 import { toolName } from '../../services/ScanServices'
 import ErrorList from '../../components/ErrorList'
+import './ScanRules.css'
 
 // Display only: the server enforces the same limit (Celery soft limit - 30 s).
 const TIME_BUDGET = 570
 const TOOLS = ['semgrep', 'trufflehog', 'trivy', 'clamav']
 const LEVELS = [{ value: 'basic', label: 'Basic' }, { value: 'advanced', label: 'Advanced' }]
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info']
+const BAR_WIDTH = 120
 const NEW_RULE = { tool: 'semgrep', level: 'basic', enabled: true, timeout_seconds: 60, min_severity: 'info' }
 
 function ruleData(rule) {
@@ -16,9 +18,20 @@ function ruleData(rule) {
 
 function SeveritySelect({ id, value, onChange, disabled }) {
   return (
-    <select id={id} name="min_severity" value={value} onChange={onChange} disabled={disabled}>
+    <select className="in" id={id} name="min_severity" value={value} onChange={onChange} disabled={disabled}>
       {SEVERITIES.map((severity) => <option key={severity} value={severity}>{severity}</option>)}
     </select>
+  )
+}
+
+function BudgetBar({ total }) {
+  const share = total / TIME_BUDGET
+  const level = share > 1 ? ' budget-over' : share >= 0.8 ? ' budget-high' : ''
+  return (
+    <svg className="budget" width={BAR_WIDTH} height="6" viewBox={`0 0 ${BAR_WIDTH} 6`} aria-hidden="true" focusable="false">
+      <rect className="budget-track" width={BAR_WIDTH} height="6" rx="3" />
+      <rect className={`budget-fill${level}`} width={Math.min(share, 1) * BAR_WIDTH} height="6" rx="3" />
+    </svg>
   )
 }
 
@@ -80,28 +93,32 @@ function ScanRuleRow({ rule, onSaved, onDeleted }) {
                 checked={formData.enabled} onChange={handleChange} disabled={busy} />
             </td>
             <td>
-              <input id={`${prefix}-timeout`} name="timeout_seconds" type="number" min="30" max="900"
+              <input className="in rule-timeout" id={`${prefix}-timeout`} name="timeout_seconds" type="number" min="30" max="900"
                 aria-label="Timeout in seconds" value={formData.timeout_seconds} onChange={handleChange} disabled={busy} />
             </td>
             <td>
               <SeveritySelect id={`${prefix}-severity`} value={formData.min_severity} onChange={handleChange} disabled={busy} />
             </td>
             <td>
-              <button type="button" onClick={() => save(ruleData(formData))} disabled={busy}>{busy ? 'Saving...' : 'Save'}</button>{' '}
-              <button type="button" onClick={handleCancel} disabled={busy}>Cancel</button>
+              <div className="actions">
+                <button className="btn btn-p btn-s" type="button" onClick={() => save(ruleData(formData))} disabled={busy}>{busy ? 'Saving...' : 'Save'}</button>{' '}
+                <button className="btn btn-s" type="button" onClick={handleCancel} disabled={busy}>Cancel</button>
+              </div>
             </td>
           </>
         ) : (
           <>
-            <td>{rule.enabled ? 'Yes' : 'No'}</td>
-            <td>{rule.timeout_seconds}</td>
+            <td><span className={`badge ${rule.enabled ? 'st-ok' : 'sev-info'}`}>{rule.enabled ? 'Yes' : 'No'}</span></td>
+            <td className="mono">{rule.timeout_seconds}</td>
             <td>{rule.min_severity}</td>
             <td>
-              <button type="button" onClick={() => save({ ...ruleData(rule), enabled: !rule.enabled })} disabled={busy}>
-                {rule.enabled ? 'Turn off' : 'Turn on'}
-              </button>{' '}
-              <button type="button" onClick={() => setEditing(true)} disabled={busy}>Edit</button>{' '}
-              <button type="button" onClick={handleDelete} disabled={busy}>Delete</button>
+              <div className="actions">
+                <button className="btn btn-s" type="button" onClick={() => save({ ...ruleData(rule), enabled: !rule.enabled })} disabled={busy}>
+                  {rule.enabled ? 'Turn off' : 'Turn on'}
+                </button>{' '}
+                <button className="btn btn-s" type="button" onClick={() => setEditing(true)} disabled={busy}>Edit</button>{' '}
+                <button className="btn btn-s btn-d" type="button" onClick={handleDelete} disabled={busy}>Delete</button>
+              </div>
             </td>
           </>
         )}
@@ -142,37 +159,37 @@ function CreateRuleForm({ onCreated }) {
   }
 
   return (
-    <form onSubmit={handleSubmit}>
-      <div>
+    <form className="rule-form" onSubmit={handleSubmit}>
+      <div className="f">
         <label htmlFor="new-rule-tool">Tool</label>
-        <select id="new-rule-tool" name="tool" value={formData.tool} onChange={handleChange} disabled={sending}>
+        <select className="in" id="new-rule-tool" name="tool" value={formData.tool} onChange={handleChange} disabled={sending}>
           {TOOLS.map((tool) => <option key={tool} value={tool}>{toolName(tool)}</option>)}
         </select>
       </div>
-      <div>
+      <div className="f">
         <label htmlFor="new-rule-level">Level</label>
-        <select id="new-rule-level" name="level" value={formData.level} onChange={handleChange} disabled={sending}>
+        <select className="in" id="new-rule-level" name="level" value={formData.level} onChange={handleChange} disabled={sending}>
           {LEVELS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
         </select>
       </div>
-      <fieldset disabled={sending}>
+      <fieldset className="rule-enabled" disabled={sending}>
         <div>
           <input id="new-rule-enabled" name="enabled" type="checkbox" checked={formData.enabled} onChange={handleChange} />
           <label htmlFor="new-rule-enabled">Enabled</label>
         </div>
       </fieldset>
-      <div>
+      <div className="f">
         <label htmlFor="new-rule-timeout">Timeout (seconds, 30 to 900)</label>
-        <input id="new-rule-timeout" name="timeout_seconds" type="number" min="30" max="900"
+        <input className="in" id="new-rule-timeout" name="timeout_seconds" type="number" min="30" max="900"
           value={formData.timeout_seconds} onChange={handleChange} disabled={sending} required />
       </div>
-      <div>
+      <div className="f">
         <label htmlFor="new-rule-severity">Minimum severity</label>
         <SeveritySelect id="new-rule-severity" value={formData.min_severity} onChange={handleChange} disabled={sending} />
       </div>
       <ErrorList errors={errors} />
-      <div>
-        <button type="submit" disabled={sending}>{sending ? 'Creating...' : 'Create rule'}</button>
+      <div className="rule-form-submit">
+        <button className="btn btn-p" type="submit" disabled={sending}>{sending ? 'Creating...' : 'Create rule'}</button>
       </div>
     </form>
   )
@@ -213,12 +230,12 @@ function ScanRules() {
   }
 
   return (
-    <section>
+    <section className="page">
       <h1>Scan rules</h1>
       {loading ? <p role="status">Loading scan rules...</p> : errors ? (
         <>
           <ErrorList errors={errors} />
-          <button type="button" onClick={() => setReload(reload + 1)}>Try again</button>
+          <button className="btn" type="button" onClick={() => setReload(reload + 1)}>Try again</button>
         </>
       ) : (
         <>
@@ -227,31 +244,38 @@ function ScanRules() {
             const enabled = levelRules.filter((rule) => rule.enabled)
             const total = enabled.reduce((sum, rule) => sum + rule.timeout_seconds, 0)
             return (
-              <section key={value} aria-labelledby={`rules-${value}-title`}>
-                <h2 id={`rules-${value}-title`}>{label}</h2>
-                <p className={total > TIME_BUDGET ? 'error' : undefined}>
-                  Total enabled timeout: {total} / {TIME_BUDGET} s
-                </p>
+              <section key={value} className="stack" aria-labelledby={`rules-${value}-title`}>
+                <div className="section-head">
+                  <h2 id={`rules-${value}-title`}>{label}</h2>
+                  <div className="budget-row">
+                    <p className={total > TIME_BUDGET ? 'error' : 'muted'}>
+                      Total enabled timeout: {total} / {TIME_BUDGET} s
+                    </p>
+                    <BudgetBar total={total} />
+                  </div>
+                </div>
                 {enabled.length === 0 && <p className="warning">No tools enabled: scans at this level will fail.</p>}
-                {levelRules.length === 0 ? <p>No rules for this level yet.</p> : (
-                  <table>
-                    <thead>
-                      <tr>
-                        <th scope="col">Tool</th><th scope="col">Enabled</th><th scope="col">Timeout (s)</th>
-                        <th scope="col">Min. severity</th><th scope="col">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {levelRules.map((rule) => (
-                        <ScanRuleRow key={rule.id} rule={rule} onSaved={handleSaved} onDeleted={handleDeleted} />
-                      ))}
-                    </tbody>
-                  </table>
+                {levelRules.length === 0 ? <p className="card empty">No rules for this level yet.</p> : (
+                  <div className="table-wrap">
+                    <table className="t">
+                      <thead>
+                        <tr>
+                          <th scope="col">Tool</th><th scope="col">Enabled</th><th scope="col">Timeout (s)</th>
+                          <th scope="col">Min. severity</th><th scope="col">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {levelRules.map((rule) => (
+                          <ScanRuleRow key={rule.id} rule={rule} onSaved={handleSaved} onDeleted={handleDeleted} />
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
               </section>
             )
           })}
-          <section aria-labelledby="new-rule-title">
+          <section className="card stack" aria-labelledby="new-rule-title">
             <h2 id="new-rule-title">New rule</h2>
             <CreateRuleForm onCreated={(rule) => setRules((prev) => [...prev, rule])} />
           </section>

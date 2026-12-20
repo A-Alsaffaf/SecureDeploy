@@ -1,0 +1,48 @@
+.scan-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.scan-status-card {
+  flex: 2 1 420px;
+  min-width: 0;
+}
+
+.scan-status-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.scan-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scan-progress > * {
+  margin: 0;
+}
+
+.scan-score {
+  flex: 1 1 280px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.ai-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.ai-head h2 {
+  margin: 0;
+}
+
+.ai-icon {
+  color: var(--text);
+}

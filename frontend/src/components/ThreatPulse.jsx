@@ -1,8 +1,8 @@
 function ThreatPulse() {
   return (
-    <section aria-labelledby="threat-pulse-title">
+    <section className="card stack" aria-labelledby="threat-pulse-title">
       <h2 id="threat-pulse-title">Threat pulse</h2>
-      <p>Threat updates will appear here.</p>
+      <p className="muted">Threat updates will appear here.</p>
     </section>
   )
 }

@@ -1,0 +1,45 @@
+.budget-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.budget-row p {
+  margin: 0;
+}
+
+.budget-track { fill: var(--border); }
+.budget-fill { fill: var(--text); }
+.budget-high { fill: var(--sev-medium); }
+.budget-over { fill: var(--sev-critical); }
+
+.rule-timeout {
+  width: 96px;
+}
+
+.rule-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  align-items: end;
+  gap: 14px;
+}
+
+.rule-form > .error,
+.rule-form-submit {
+  grid-column: 1 / -1;
+}
+
+.rule-form-submit {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.rule-enabled {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+}

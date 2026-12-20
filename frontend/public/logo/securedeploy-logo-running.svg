@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Scan running">
+<title>Scan running</title>
+<style>
+.gear,.shield{transform-box:view-box;transform-origin:32px 32px}
+@media (prefers-reduced-motion:no-preference){.gear{animation:sd-anim 1.6s linear infinite}}
+@keyframes sd-anim{to{transform:rotate(360deg)}}
+</style>
+<g class="gear"><path d="M27.42 8.95 L27.98 3.78 L36.02 3.78 L36.58 8.95 A23.5 23.5 0 0 1 45.06 12.46 L49.11 9.21 L54.79 14.89 L51.54 18.94 A23.5 23.5 0 0 1 55.05 27.42 L60.22 27.98 L60.22 36.02 L55.05 36.58 A23.5 23.5 0 0 1 51.54 45.06 L54.79 49.11 L49.11 54.79 L45.06 51.54 A23.5 23.5 0 0 1 36.58 55.05 L36.02 60.22 L27.98 60.22 L27.42 55.05 A23.5 23.5 0 0 1 18.94 51.54 L14.89 54.79 L9.21 49.11 L12.46 45.06 A23.5 23.5 0 0 1 8.95 36.58 L3.78 36.02 L3.78 27.98 L8.95 27.42 A23.5 23.5 0 0 1 12.46 18.94 L9.21 14.89 L14.89 9.21 L18.94 12.46 A23.5 23.5 0 0 1 27.42 8.95 Z" fill="#fafafa" stroke="#fafafa" stroke-width="1.2" stroke-linejoin="round"/></g>
+<circle cx="32" cy="32" r="17.5" fill="#09090b"/>
+<g class="shield"><path d="M32 21.5 L41 24.9 V31.6 C41 37.4 37.2 41.9 32 43.4 C26.8 41.9 23 37.4 23 31.6 V24.9 Z" fill="#fafafa" stroke="#fafafa" stroke-width="1" stroke-linejoin="round"/><path d="M27.6 32.4 L30.9 35.6 L36.6 29.6" fill="none" stroke="#09090b" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></g>
+</svg>

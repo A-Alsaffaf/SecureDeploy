@@ -1,0 +1,43 @@
+.stars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+}
+
+.stars legend {
+  margin-bottom: 8px;
+  padding: 0;
+  color: var(--text-2);
+  font: 500 13px Inter, sans-serif;
+}
+
+.star {
+  position: relative;
+}
+
+.star-label {
+  width: 48px;
+  padding: 0;
+  color: #52525b;
+  font-size: 18px;
+}
+
+/* The checked star and every star before it light up. */
+.star:has(input:checked) .star-label,
+.star:has(~ .star input:checked) .star-label {
+  border-color: #713f12;
+  background: #261d09;
+  color: var(--sev-medium);
+}
+
+.star:has(input:focus-visible) .star-label {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.stars:disabled .star-label {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

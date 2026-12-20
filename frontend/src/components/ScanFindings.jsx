@@ -3,6 +3,8 @@ import { Link } from 'react-router'
 import { fetchScanFindings } from '../services/FindingServices'
 import { toolName } from '../services/ScanServices'
 import ErrorList from './ErrorList'
+import SeverityBadge from './common/SeverityBadge'
+import './ScanFindings.css'
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info']
 const STATUS_LABELS = {
@@ -49,17 +51,17 @@ function ScanFindings({ scanId }) {
 
   return (
     <>
-      <form>
-        <div>
+      <form className="findings-filters">
+        <div className="f">
           <label htmlFor="findings-severity">Severity</label>
-          <select id="findings-severity" name="severity" value={filters.severity} onChange={handleChange}>
+          <select className="in" id="findings-severity" name="severity" value={filters.severity} onChange={handleChange}>
             <option value="">All</option>
             {SEVERITIES.map((severity) => <option key={severity} value={severity}>{severity}</option>)}
           </select>
         </div>
-        <div>
+        <div className="f">
           <label htmlFor="findings-status">Status</label>
-          <select id="findings-status" name="status" value={filters.status} onChange={handleChange}>
+          <select className="in" id="findings-status" name="status" value={filters.status} onChange={handleChange}>
             <option value="">All</option>
             {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
@@ -69,28 +71,30 @@ function ScanFindings({ scanId }) {
       {loading ? <p role="status">Loading findings...</p> : errors ? (
         <>
           <ErrorList errors={errors} />
-          <button type="button" onClick={() => setReload(reload + 1)}>Try again</button>
+          <button className="btn" type="button" onClick={() => setReload(reload + 1)}>Try again</button>
         </>
       ) : findings.length === 0 ? (
-        <p>{filtered ? 'No findings match these filters.' : 'No findings in this scan.'}</p>
+        <p className="card empty">{filtered ? 'No findings match these filters.' : 'No findings in this scan.'}</p>
       ) : (
-        <table>
-          <thead>
-            <tr><th scope="col">Severity</th><th scope="col">Tool</th><th scope="col">Title</th><th scope="col">File</th><th scope="col">Line</th><th scope="col">Status</th></tr>
-          </thead>
-          <tbody>
-            {findings.map((finding) => (
-              <tr key={finding.id}>
-                <td>{finding.severity}</td>
-                <td>{toolName(finding.tool)}</td>
-                <td><Link to={`/findings/${finding.id}`}>{finding.title}</Link></td>
-                <td>{finding.file}</td>
-                <td>{finding.line ?? ''}</td>
-                <td>{STATUS_LABELS[finding.status] || finding.status}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <div className="table-wrap">
+          <table className="t">
+            <thead>
+              <tr><th scope="col">Severity</th><th scope="col">Tool</th><th scope="col">Title</th><th scope="col">File</th><th scope="col">Line</th><th scope="col">Status</th></tr>
+            </thead>
+            <tbody>
+              {findings.map((finding) => (
+                <tr key={finding.id}>
+                  <td><SeverityBadge severity={finding.severity} /></td>
+                  <td>{toolName(finding.tool)}</td>
+                  <td><Link to={`/findings/${finding.id}`}>{finding.title}</Link></td>
+                  <td className="mono muted">{finding.file}</td>
+                  <td className="mono">{finding.line ?? ''}</td>
+                  <td>{STATUS_LABELS[finding.status] || finding.status}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </>
   )

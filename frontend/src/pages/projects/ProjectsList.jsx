@@ -46,24 +46,30 @@ function ProjectsList() {
   }
 
   return (
-    <section>
-      <h1>Your projects</h1>
-      <p><Link to="/projects/new">Create project</Link></p>
+    <section className="page">
+      <div className="page-head">
+        <h1>Your projects</h1>
+        <p className="actions"><Link className="btn btn-p" to="/projects/new">Create project</Link></p>
+      </div>
       <ErrorList errors={errors} />
-      {errors && <button type="button" disabled={loading || deletingId !== null} onClick={() => setReload(reload + 1)}>Reload projects</button>}
+      {errors && <button className="btn" type="button" disabled={loading || deletingId !== null} onClick={() => setReload(reload + 1)}>Reload projects</button>}
       {loading ? <p role="status">Loading projects...</p> : projects.length === 0 ? (
-        <p>You have no projects yet. Create a project to get started.</p>
+        <p className="card empty">You have no projects yet. Create a project to get started.</p>
       ) : (
-        <ul>
+        <ul className="list-plain stack">
           {projects.map((project) => (
-            <li key={project.id}>
-              <Link to={`/projects/${project.id}`}>{project.name}</Link>
-              {project.description && <p>{project.description}</p>}
-              <p>Created: <time dateTime={project.created_at}>{new Date(project.created_at).toLocaleString()}</time></p>
-              <Link to={`/projects/${project.id}/edit`}>Edit</Link>{' '}
-              <button type="button" disabled={deletingId !== null} onClick={() => handleDelete(project)}>
-                {deletingId === project.id ? 'Deleting...' : 'Delete'}
-              </button>
+            <li key={project.id} className="card item">
+              <div className="item-main">
+                <Link className="item-title" to={`/projects/${project.id}`}>{project.name}</Link>
+                {project.description && <p className="muted">{project.description}</p>}
+                <p className="muted small">Created: <time dateTime={project.created_at}>{new Date(project.created_at).toLocaleString()}</time></p>
+              </div>
+              <div className="actions">
+                <Link className="btn btn-s" to={`/projects/${project.id}/edit`}>Edit</Link>{' '}
+                <button className="btn btn-s btn-d" type="button" disabled={deletingId !== null} onClick={() => handleDelete(project)}>
+                  {deletingId === project.id ? 'Deleting...' : 'Delete'}
+                </button>
+              </div>
             </li>
           ))}
         </ul>

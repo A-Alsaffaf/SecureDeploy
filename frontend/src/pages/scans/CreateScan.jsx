@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { fetchOneProject } from '../../services/ProjectServices'
 import { createScan, fetchScanLevels, toolName } from '../../services/ScanServices'
 import ErrorList from '../../components/ErrorList'
+import './CreateScan.css'
 
 const LEVELS = [
   { value: 'basic', label: 'Basic' },
@@ -63,10 +64,10 @@ function CreateScan() {
   if (loading) return <p role="status">Loading project and scan levels...</p>
   if (errors) {
     return (
-      <section>
+      <section className="page">
         <h1>New scan</h1>
         <ErrorList errors={errors} />
-        <button type="button" onClick={() => setReload(reload + 1)}>Try again</button>{' '}
+        <button className="btn" type="button" onClick={() => setReload(reload + 1)}>Try again</button>{' '}
         <Link to={`/projects/${projectId}`}>Back to project</Link>
       </section>
     )
@@ -75,15 +76,15 @@ function CreateScan() {
   const selectedTools = levels[level] || []
 
   return (
-    <section>
+    <section className="page page-mid">
       <h1>New scan: {project.name}</h1>
       <form onSubmit={handleSubmit}>
-        <fieldset disabled={sending}>
+        <fieldset className="levels" disabled={sending}>
           <legend>Scan level</legend>
           {LEVELS.map(({ value, label }) => {
             const tools = levels[value] || []
             return (
-              <div key={value}>
+              <div key={value} className="card level-card">
                 <input
                   id={`level-${value}`}
                   type="radio"
@@ -104,13 +105,13 @@ function CreateScan() {
           })}
         </fieldset>
         <ErrorList errors={sendErrors} />
-        <div>
-          <button type="submit" disabled={sending || selectedTools.length === 0}>
+        <div className="form-actions">
+          <button className="btn btn-p" type="submit" disabled={sending || selectedTools.length === 0}>
             {sending ? 'Starting...' : 'Start scan'}
           </button>
         </div>
       </form>
-      <p><Link to={`/projects/${project.id}`}>Back to project</Link></p>
+      <p><Link className="btn btn-s" to={`/projects/${project.id}`}>Back to project</Link></p>
     </section>
   )
 }

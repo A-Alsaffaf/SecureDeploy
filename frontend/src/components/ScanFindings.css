@@ -1,0 +1,22 @@
+.findings-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.findings-filters .f {
+  width: 180px;
+}
+
+/* The File cell is the only mono + muted cell in the findings table. */
+.findings-filters ~ .table-wrap .mono.muted {
+  width: 220px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .findings-filters .f {
+    flex: 1 1 140px;
+    width: auto;
+  }
+}

@@ -3,6 +3,12 @@ import { fetchAllFeedback } from '../../services/FeedbackServices'
 import FeedbackReviewItem from '../../components/FeedbackReviewItem'
 import ErrorList from '../../components/ErrorList'
 
+const STATUS_CHIPS = [
+  { value: 'new', className: 'sev-low' },
+  { value: 'reviewed', className: 'sev-info' },
+  { value: 'resolved', className: 'st-ok' },
+]
+
 function FeedbackReview() {
   const [feedback, setFeedback] = useState([])
   const [loading, setLoading] = useState(true)
@@ -30,17 +36,29 @@ function FeedbackReview() {
   }, [reload])
 
   return (
-    <section>
-      <h1>Feedback review</h1>
+    <section className="page">
+      <div className="page-head">
+        <h1>Feedback review</h1>
+        {!loading && !errors && feedback.length > 0 && (
+          <p className="actions">
+            <span className="badge sev-info">All {feedback.length}</span>
+            {STATUS_CHIPS.map(({ value, className }) => (
+              <span key={value} className={`badge ${className}`}>
+                {value} {feedback.filter((item) => item.admin_status === value).length}
+              </span>
+            ))}
+          </p>
+        )}
+      </div>
       {loading ? <p role="status">Loading feedback...</p> : errors ? (
         <>
           <ErrorList errors={errors} />
-          <button type="button" onClick={() => setReload(reload + 1)}>Try again</button>
+          <button className="btn" type="button" onClick={() => setReload(reload + 1)}>Try again</button>
         </>
       ) : feedback.length === 0 ? (
-        <p>No feedback has been submitted yet.</p>
+        <p className="card empty">No feedback has been submitted yet.</p>
       ) : (
-        <ul>{feedback.map((item) => <FeedbackReviewItem key={item.id} feedback={item} />)}</ul>
+        <ul className="list-plain stack">{feedback.map((item) => <FeedbackReviewItem key={item.id} feedback={item} />)}</ul>
       )}
     </section>
   )
