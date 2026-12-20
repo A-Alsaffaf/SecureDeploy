@@ -1,6 +1,13 @@
 import { useState } from 'react'
 import { updateFeedbackStatus } from '../services/FeedbackServices'
 import ErrorList from './ErrorList'
+import './FeedbackReviewItem.css'
+
+const STATUS_CLASSES = {
+  new: 'sev-low',
+  reviewed: 'sev-info',
+  resolved: 'st-ok',
+}
 
 function FeedbackReviewItem({ feedback }) {
   const [formData, setFormData] = useState({ admin_status: feedback.admin_status })
@@ -34,27 +41,31 @@ function FeedbackReviewItem({ feedback }) {
   }
 
   return (
-    <li>
-      <h2>Feedback #{feedback.id}: {feedback.type}</h2>
-      <p>Submitted by user #{feedback.user}</p>
-      <p>Current status: {savedStatus}</p>
-      {feedback.type === 'rating' && <p>Rating: {feedback.stars}/5 stars</p>}
-      <p>{feedback.message || 'No message provided.'}</p>
-      <p>{feedback.scan ? `Related scan: #${feedback.scan}` : 'General feedback (no scan)'}</p>
-      <p>Submitted: <time dateTime={feedback.created_at}>{new Date(feedback.created_at).toLocaleString()}</time></p>
-      <ErrorList errors={errors} />
-      {message && <p role="status">{message}</p>}
-      <form onSubmit={handleSubmit}>
-        <div>
-          <label htmlFor={`feedback-status-${feedback.id}`}>Review status</label>
-          <select id={`feedback-status-${feedback.id}`} name="admin_status" value={formData.admin_status} onChange={handleChange} disabled={submitting}>
-            <option value="new">New</option>
-            <option value="reviewed">Reviewed</option>
-            <option value="resolved">Resolved</option>
-          </select>
-        </div>
-        <button type="submit" disabled={submitting || formData.admin_status === savedStatus}>{submitting ? 'Saving...' : 'Save status'}</button>
-      </form>
+    <li className="card review-item">
+      <div className="item-main">
+        <h2>Feedback #{feedback.id}: {feedback.type}</h2>
+        <p className="muted small">Submitted by user #{feedback.user}</p>
+        <p className="muted small">Current status: <span className={`badge ${STATUS_CLASSES[savedStatus] || 'sev-info'}`}>{savedStatus}</span></p>
+        {feedback.type === 'rating' && <p className="rating">Rating: {feedback.stars}/5 stars</p>}
+        <p>{feedback.message || 'No message provided.'}</p>
+        <p className="muted small">{feedback.scan ? `Related scan: #${feedback.scan}` : 'General feedback (no scan)'}</p>
+        <p className="muted small">Submitted: <time dateTime={feedback.created_at}>{new Date(feedback.created_at).toLocaleString()}</time></p>
+      </div>
+      <div className="review-side">
+        <ErrorList errors={errors} />
+        {message && <p className="success" role="status">{message}</p>}
+        <form onSubmit={handleSubmit}>
+          <div className="f">
+            <label htmlFor={`feedback-status-${feedback.id}`}>Review status</label>
+            <select className="in" id={`feedback-status-${feedback.id}`} name="admin_status" value={formData.admin_status} onChange={handleChange} disabled={submitting}>
+              <option value="new">New</option>
+              <option value="reviewed">Reviewed</option>
+              <option value="resolved">Resolved</option>
+            </select>
+          </div>
+          <button className="btn btn-p btn-s" type="submit" disabled={submitting || formData.admin_status === savedStatus}>{submitting ? 'Saving...' : 'Save status'}</button>
+        </form>
+      </div>
     </li>
   )
 }

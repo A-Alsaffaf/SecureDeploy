@@ -12,7 +12,6 @@ function Navbar({ user, loading, handleLogout }) {
           {user.is_staff ? (
             <>
               <NavLink to="/admin" end>Admin dashboard</NavLink>
-              <NavLink to="/admin/project-analysis">Project analysis</NavLink>
               <NavLink to="/admin/common-risks">Common risks</NavLink>
               <NavLink to="/admin/rules">Scan rules</NavLink>
               <NavLink to="/admin/feedback">Review feedback</NavLink>
