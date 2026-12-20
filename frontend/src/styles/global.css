@@ -145,13 +145,14 @@ main > *,
 .section-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
 }
 
-.section-head {
-  align-items: center;
+.page-head > *,
+.section-head > * {
+  margin: 0;
 }
 
 .stack {
