@@ -1,0 +1,7 @@
+:root {
+  --bg: #09090b; --bg-raised: #0c0c0e; --card: #111113; --border: #27272a; --border-soft: #1f1f23;
+  --text: #fafafa; --text-2: #e4e4e7; --muted: #a1a1aa; --primary: #fafafa; --on-primary: #09090b;
+  --sev-critical: #fca5a5; --sev-high: #fdba74; --sev-medium: #fde047; --sev-low: #93c5fd; --sev-info: #d4d4d8; --ok: #86efac;
+  --r: 12px; --shadow-pop: 0 16px 48px rgba(0,0,0,.55), 0 2px 8px rgba(0,0,0,.4);
+  color-scheme: dark;
+}

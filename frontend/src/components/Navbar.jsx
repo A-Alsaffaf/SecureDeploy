@@ -2,7 +2,7 @@ import { Link } from 'react-router'
 
 function Navbar({ user, loading, handleLogout }) {
   return (
-    <nav aria-label="Main navigation">
+    <nav className="nav" aria-label="Main navigation">
       <Link to="/">Homepage</Link>
       {loading ? <span role="status">Loading navigation...</span> : user ? (
         <>
