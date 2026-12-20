@@ -65,7 +65,7 @@ function ChatWidget() {
                   <p className="chat-msg chat-me"><strong>You:</strong> {message.question}</p>
                   <div className="chat-msg chat-bot">
                     <p><strong>SecureDeploy assistant:</strong></p>
-                    {message.pending ? <p role="status">Thinking...</p> : message.failed ? (
+                    {message.pending ? <p>Thinking...</p> : message.failed ? (
                       <p className="muted">No answer received. You can retry your question below.</p>
                     ) : <AiText text={message.answer} />}
                   </div>
