@@ -151,7 +151,7 @@ function ScanDetails() {
 
           {IN_PROGRESS.includes(scan.status) && (
             <div className="scan-progress" role="status">
-              <progress aria-label="Scan in progress" />
+              <progress className="sr-only" aria-label="Scan in progress" />
               <p>{scan.status === 'queued' ? 'Queued: waiting for a worker...' : 'Running: the scan tools are checking your code...'}</p>
             </div>
           )}

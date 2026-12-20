@@ -25,12 +25,6 @@
   margin: 0;
 }
 
-.scan-progress progress {
-  width: 100%;
-  height: 6px;
-  accent-color: var(--sev-low);
-}
-
 .scan-score {
   flex: 1 1 280px;
   display: flex;
