@@ -111,11 +111,6 @@ main {
   padding: 20px;
 }
 
-.auth-card {
-  width: 100%;
-  max-width: 420px;
-}
-
 /* ---------- buttons ---------- */
 button,
 .btn {
