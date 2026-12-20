@@ -1,0 +1,49 @@
+.sd-logo {
+  flex: none;
+}
+
+.sd-gear,
+.sd-shield {
+  transform-box: view-box;
+  transform-origin: 32px 32px;
+}
+
+.sd-gear-fill { fill: var(--text); stroke: var(--text); }
+.sd-hole { fill: var(--bg); }
+.sd-shield-fill { fill: var(--text); }
+.sd-mark { fill: none; stroke: var(--bg); stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round; }
+.sd-dot { fill: var(--bg); }
+
+.st-queued .sd-gear-fill { fill: var(--muted); stroke: var(--muted); }
+.st-completed .sd-gear-fill { fill: var(--ok); stroke: var(--ok); }
+.st-partial .sd-gear-fill { fill: var(--sev-medium); stroke: var(--sev-medium); }
+.st-failed .sd-gear-fill { fill: var(--sev-critical); stroke: var(--sev-critical); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .spin-slow .sd-gear { animation: sd-spin 6s linear infinite; }
+  .st-queued .sd-gear { animation: sd-ratchet 10s cubic-bezier(.4, 0, .2, 1) infinite; }
+  .st-running .sd-gear { animation: sd-spin 1.6s linear infinite; }
+  .st-completed .sd-gear { animation: sd-settle 1.1s cubic-bezier(.15, .85, .35, 1) both; }
+  .st-completed .sd-shield { animation: sd-pop .45s .9s cubic-bezier(.3, 1.6, .5, 1) both; }
+  .st-partial .sd-gear { animation: sd-stutter 1.2s ease-out both; }
+  .st-failed .sd-gear { animation: sd-settle .6s ease-out both; }
+  .st-failed .sd-shield { animation: sd-shake .5s .55s ease-in-out both; }
+}
+
+@keyframes sd-spin { to { transform: rotate(360deg); } }
+@keyframes sd-settle { from { transform: rotate(-200deg); } to { transform: rotate(0); } }
+@keyframes sd-pop { 0% { transform: scale(1); } 50% { transform: scale(1.14); } 100% { transform: scale(1); } }
+@keyframes sd-stutter { 0% { transform: rotate(-150deg); } 55% { transform: rotate(-12deg); } 70% { transform: rotate(-18deg); } 85% { transform: rotate(-3deg); } 100% { transform: rotate(0); } }
+@keyframes sd-shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-2px); } 40% { transform: translateX(2px); } 60% { transform: translateX(-1.5px); } 80% { transform: translateX(1.5px); } }
+/* Counter-clockwise steps of 45deg, each with a small kick back. */
+@keyframes sd-ratchet {
+  0% { transform: rotate(0deg); }
+  4% { transform: rotate(-49deg); } 5.5% { transform: rotate(-40deg); } 7% { transform: rotate(-45deg); } 12.5% { transform: rotate(-45deg); }
+  16.5% { transform: rotate(-94deg); } 18% { transform: rotate(-85deg); } 19.5% { transform: rotate(-90deg); } 25% { transform: rotate(-90deg); }
+  29% { transform: rotate(-139deg); } 30.5% { transform: rotate(-130deg); } 32% { transform: rotate(-135deg); } 37.5% { transform: rotate(-135deg); }
+  41.5% { transform: rotate(-184deg); } 43% { transform: rotate(-175deg); } 44.5% { transform: rotate(-180deg); } 50% { transform: rotate(-180deg); }
+  54% { transform: rotate(-229deg); } 55.5% { transform: rotate(-220deg); } 57% { transform: rotate(-225deg); } 62.5% { transform: rotate(-225deg); }
+  66.5% { transform: rotate(-274deg); } 68% { transform: rotate(-265deg); } 69.5% { transform: rotate(-270deg); } 75% { transform: rotate(-270deg); }
+  79% { transform: rotate(-319deg); } 80.5% { transform: rotate(-310deg); } 82% { transform: rotate(-315deg); } 87.5% { transform: rotate(-315deg); }
+  91.5% { transform: rotate(-364deg); } 93% { transform: rotate(-355deg); } 94.5% { transform: rotate(-360deg); } 100% { transform: rotate(-360deg); }
+}

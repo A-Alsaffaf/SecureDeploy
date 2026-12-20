@@ -1,0 +1,20 @@
+.score-ring {
+  flex: none;
+}
+
+.score-ring-track,
+.score-ring-bar {
+  fill: none;
+  stroke-width: 8;
+}
+
+.score-ring-track { stroke: var(--border); }
+.score-ring-bar { stroke-linecap: round; }
+.score-ring-ok .score-ring-bar { stroke: var(--ok); }
+.score-ring-medium .score-ring-bar { stroke: var(--sev-medium); }
+.score-ring-low .score-ring-bar { stroke: var(--sev-critical); }
+
+.score-ring-text {
+  fill: var(--text);
+  font: 700 24px Inter, sans-serif;
+}

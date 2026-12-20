@@ -75,7 +75,21 @@ a:hover {
   color: var(--text);
 }
 
-.nav button {
+.nav .nav-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.nav a.btn-p {
+  color: var(--on-primary);
+}
+
+.nav button,
+.nav-push {
   margin-left: auto;
 }
 

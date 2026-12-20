@@ -1,34 +1,37 @@
-import { Link } from 'react-router'
+import { Link, NavLink } from 'react-router'
+import Logo from './common/Logo'
 
 function Navbar({ user, loading, handleLogout }) {
   return (
     <nav className="nav" aria-label="Main navigation">
-      <Link to="/">Homepage</Link>
+      <Link className="nav-brand" to="/"><Logo spin size={26} />SecureDeploy</Link>
+      {!loading && user?.is_staff && <span className="badge sev-info">Admin</span>}
+      <NavLink to="/" end>Homepage</NavLink>
       {loading ? <span role="status">Loading navigation...</span> : user ? (
         <>
           {user.is_staff ? (
             <>
-              <Link to="/admin">Admin dashboard</Link>
-              <Link to="/admin/project-analysis">Project analysis</Link>
-              <Link to="/admin/common-risks">Common risks</Link>
-              <Link to="/admin/rules">Scan rules</Link>
-              <Link to="/admin/feedback">Review feedback</Link>
+              <NavLink to="/admin" end>Admin dashboard</NavLink>
+              <NavLink to="/admin/project-analysis">Project analysis</NavLink>
+              <NavLink to="/admin/common-risks">Common risks</NavLink>
+              <NavLink to="/admin/rules">Scan rules</NavLink>
+              <NavLink to="/admin/feedback">Review feedback</NavLink>
             </>
           ) : (
             <>
-              <Link to="/dashboard">Dashboard</Link>
-              <Link to="/projects">Projects</Link>
-              <Link to="/feedback">Submit feedback</Link>
-              <Link to="/feedback/mine">My feedback</Link>
-              <Link to="/help">Help</Link>
+              <NavLink to="/dashboard">Dashboard</NavLink>
+              <NavLink to="/projects">Projects</NavLink>
+              <NavLink to="/feedback" end>Submit feedback</NavLink>
+              <NavLink to="/feedback/mine">My feedback</NavLink>
+              <NavLink to="/help">Help</NavLink>
             </>
           )}
-          <button onClick={handleLogout}>Logout</button>
+          <button className="btn btn-s" onClick={handleLogout}>Logout</button>
         </>
       ) : (
         <>
-          <Link to="/login">Login</Link>
-          <Link to="/signup">SignUp</Link>
+          <NavLink className="nav-push" to="/login">Login</NavLink>
+          <NavLink className="btn btn-p btn-s" to="/signup">SignUp</NavLink>
         </>
       )}
     </nav>

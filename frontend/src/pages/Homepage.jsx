@@ -1,5 +1,6 @@
 import { Link, Navigate } from 'react-router'
 import { getAuthDestination } from '../services/AuthServices'
+import Logo from '../components/common/Logo'
 
 function Homepage({ user, loading }) {
   if (loading) return <p role="status">Loading...</p>
@@ -7,6 +8,7 @@ function Homepage({ user, loading }) {
 
   return (
     <section>
+      <Logo spin size={72} />
       <h1>SecureDeploy</h1>
       <p>Check your code for security issues before you deploy.</p>
       <p>
