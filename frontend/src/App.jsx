@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { getUser, logout, getAuthDestination } from './services/AuthServices'
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import Navbar from './components/Navbar'
+import ChatWidget from './components/common/ChatWidget'
 import Homepage from './pages/Homepage'
 import SignIn from './pages/auth/SignIn'
 import SignUp from './pages/auth/SignUp'
@@ -23,6 +24,9 @@ import ScanRules from './pages/admin/ScanRules'
 import FeedbackReview from './pages/admin/FeedbackReview'
 import PageNotFound from './pages/PageNotFound'
 
+// Logged-in user pages that show the chat widget (not /help, public or admin pages).
+const CHAT_PATHS = ['/dashboard', '/projects', '/scans', '/findings', '/feedback']
+
 function App() {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -30,6 +34,8 @@ function App() {
   const location = useLocation()
   const from = location.pathname + location.search + location.hash
   const signInRedirect = <Navigate to="/login" replace state={{ from }} />
+  const showChat = !loading && user && !user.is_staff
+    && CHAT_PATHS.some((path) => location.pathname === path || location.pathname.startsWith(`${path}/`))
 
   useEffect(() => {
     let active = true
@@ -145,6 +151,7 @@ function App() {
           </Routes>
         )}
       </main>
+      {showChat && <ChatWidget />}
     </>
   )
 }
