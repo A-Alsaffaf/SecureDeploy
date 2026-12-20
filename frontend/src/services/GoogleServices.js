@@ -40,7 +40,7 @@ function renderGoogleButton(identity, container, clientId, onCredential) {
         initialized = true
     }
     credentialHandler = onCredential
-    identity.renderButton(container, { type: 'standard', text: 'continue_with' })
+    identity.renderButton(container, { type: 'standard', theme: 'filled_black', text: 'continue_with' })
     return () => {
         if (credentialHandler === onCredential) credentialHandler = null
         container.replaceChildren()

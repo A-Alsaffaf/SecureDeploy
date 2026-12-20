@@ -54,6 +54,11 @@
   text-align: center;
 }
 
+/* Without this the dark page colour scheme paints a white box behind Google's iframe. */
+.google-signin iframe {
+  color-scheme: light;
+}
+
 @media (max-width: 600px) {
   .auth-card {
     margin-top: 8px;

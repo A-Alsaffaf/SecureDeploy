@@ -1,0 +1,47 @@
+.ai-text {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: #d4d4d8;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.ai-text > * {
+  margin: 0;
+}
+
+.ai-h3,
+.ai-h4 {
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.ai-h3 {
+  margin-top: 4px;
+  font-size: 15px;
+}
+
+.ai-h4 {
+  font-size: 14px;
+}
+
+.ai-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 20px;
+}
+
+.ai-strong {
+  color: var(--text);
+}
+
+.ai-code {
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #18181b;
+  font: 12.5px 'JetBrains Mono', monospace;
+}

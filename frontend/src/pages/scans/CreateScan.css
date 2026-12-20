@@ -1,0 +1,58 @@
+.levels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding: 0;
+  border: 0;
+}
+
+.levels legend {
+  margin-bottom: 10px;
+  padding: 0;
+}
+
+.level-card {
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.level-card input {
+  margin: 3px 0 0;
+}
+
+.level-card label {
+  flex: 1;
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.level-card strong {
+  color: var(--text);
+  font-size: 16px;
+}
+
+.level-card:has(input:checked) {
+  border-color: var(--text);
+  box-shadow: 0 0 0 1px var(--text);
+}
+
+.level-card:has(input:disabled) {
+  opacity: 0.55;
+}
+
+.level-card:has(input:disabled) label {
+  cursor: not-allowed;
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (max-width: 600px) {
+  .levels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

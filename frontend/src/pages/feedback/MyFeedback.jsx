@@ -3,6 +3,12 @@ import { Link, useLocation } from 'react-router'
 import { fetchMyFeedback } from '../../services/FeedbackServices'
 import ErrorList from '../../components/ErrorList'
 
+const STATUS_CLASSES = {
+  new: 'sev-low',
+  reviewed: 'sev-info',
+  resolved: 'st-ok',
+}
+
 function MyFeedback() {
   const location = useLocation()
   const [feedback, setFeedback] = useState([])
@@ -31,27 +37,31 @@ function MyFeedback() {
   }, [reload])
 
   return (
-    <section>
-      <h1>My feedback</h1>
-      <p><Link to="/feedback">Submit feedback</Link></p>
-      {location.state?.submitted && <p role="status">Feedback submitted.</p>}
+    <section className="page page-mid">
+      <div className="page-head">
+        <h1>My feedback</h1>
+        <p className="actions"><Link className="btn btn-p" to="/feedback">Submit feedback</Link></p>
+      </div>
+      {location.state?.submitted && <p className="card success-box" role="status">Feedback submitted.</p>}
       {loading ? <p role="status">Loading your feedback...</p> : errors ? (
         <>
           <ErrorList errors={errors} />
-          <button type="button" onClick={() => setReload(reload + 1)}>Try again</button>
+          <button className="btn" type="button" onClick={() => setReload(reload + 1)}>Try again</button>
         </>
       ) : feedback.length === 0 ? (
-        <p>You have not submitted feedback yet.</p>
+        <p className="card empty">You have not submitted feedback yet.</p>
       ) : (
-        <ul>
+        <ul className="list-plain stack">
           {feedback.map((item) => (
-            <li key={item.id}>
+            <li key={item.id} className="card stack">
               <h2>Feedback #{item.id}: {item.type}</h2>
-              <p>Status: {item.admin_status}</p>
-              {item.type === 'rating' && <p>Rating: {item.stars}/5 stars</p>}
+              <p className="muted">Status: <span className={`badge ${STATUS_CLASSES[item.admin_status] || 'sev-info'}`}>{item.admin_status}</span></p>
+              {item.type === 'rating' && <p className="rating">Rating: {item.stars}/5 stars</p>}
               <p>{item.message || 'No message provided.'}</p>
-              <p>{item.scan ? <Link to={`/scans/${item.scan}`}>Scan #{item.scan}</Link> : 'General feedback (no scan)'}</p>
-              <p>Submitted: <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time></p>
+              <div className="meta small">
+                <p>{item.scan ? <Link to={`/scans/${item.scan}`}>Scan #{item.scan}</Link> : 'General feedback (no scan)'}</p>
+                <p>Submitted: <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time></p>
+              </div>
             </li>
           ))}
         </ul>

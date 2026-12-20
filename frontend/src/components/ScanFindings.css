@@ -1,0 +1,16 @@
+.findings-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.findings-filters .f {
+  width: 180px;
+}
+
+@media (max-width: 600px) {
+  .findings-filters .f {
+    flex: 1 1 140px;
+    width: auto;
+  }
+}

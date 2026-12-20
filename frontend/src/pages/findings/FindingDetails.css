@@ -1,0 +1,53 @@
+.finding-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-areas:
+    "info info"
+    "explanation status";
+  align-items: start;
+  gap: 20px;
+}
+
+.finding-info { grid-area: info; }
+.finding-status { grid-area: status; }
+.finding-explanation { grid-area: explanation; }
+
+.finding-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 20px;
+  margin: 0;
+}
+
+.finding-facts dt {
+  color: var(--muted);
+}
+
+.finding-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.finding-text {
+  color: #d4d4d8;
+  line-height: 1.6;
+}
+
+@media (max-width: 760px) {
+  .finding-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "info"
+      "status"
+      "explanation";
+  }
+
+  .finding-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .finding-facts dd {
+    margin-bottom: 8px;
+  }
+}

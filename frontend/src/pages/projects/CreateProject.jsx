@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { createNewProject } from '../../services/ProjectServices'
 import ErrorList from '../../components/ErrorList'
+import './ProjectForm.css'
 
 function CreateProject() {
   const [formData, setFormData] = useState({
@@ -45,14 +46,17 @@ function CreateProject() {
   }
 
   return (
-    <section>
-      <h1>Create project</h1>
-      <p><Link to="/projects">Back to projects</Link></p>
+    <section className="page page-narrow">
+      <div className="page-head">
+        <h1>Create project</h1>
+        <p className="actions"><Link className="btn btn-s" to="/projects">Back to projects</Link></p>
+      </div>
       <ErrorList errors={errors} />
-      <form onSubmit={handleSubmit}>
-        <div>
+      <form className="card form-card" onSubmit={handleSubmit}>
+        <div className="f">
           <label htmlFor="name">Name</label>
           <input
+            className="in"
             type="text"
             name="name"
             id="name"
@@ -63,9 +67,10 @@ function CreateProject() {
             disabled={submitting}
           />
         </div>
-        <div>
+        <div className="f">
           <label htmlFor="description">Description</label>
           <textarea
+            className="in"
             name="description"
             id="description"
             value={formData.description}
@@ -74,19 +79,22 @@ function CreateProject() {
             disabled={submitting}
           />
         </div>
-        <div>
+        <div className="f">
           <label htmlFor="zip_file">ZIP archive</label>
-          <input
-            type="file"
-            name="zip_file"
-            id="zip_file"
-            accept=".zip"
-            onChange={handleArchiveChange}
-            required
-            disabled={submitting}
-          />
+          <div className="dropzone">
+            <svg className="dropzone-icon" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16" /></svg>
+            <input
+              type="file"
+              name="zip_file"
+              id="zip_file"
+              accept=".zip"
+              onChange={handleArchiveChange}
+              required
+              disabled={submitting}
+            />
+          </div>
         </div>
-        <button type="submit" disabled={submitting}>{submitting ? 'Saving...' : 'Create project'}</button>
+        <button className="btn btn-p form-submit" type="submit" disabled={submitting}>{submitting ? 'Saving...' : 'Create project'}</button>
       </form>
     </section>
   )

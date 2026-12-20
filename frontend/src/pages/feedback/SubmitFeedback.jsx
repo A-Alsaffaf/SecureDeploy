@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router'
 import { submitFeedback } from '../../services/FeedbackServices'
 import { fetchAllScans } from '../../services/ScanServices'
 import ErrorList from '../../components/ErrorList'
+import './SubmitFeedback.css'
 
 function SubmitFeedback() {
   const navigate = useNavigate()
@@ -72,14 +73,17 @@ function SubmitFeedback() {
   }
 
   return (
-    <section>
-      <h1>Submit feedback</h1>
-      <p><Link to="/feedback/mine">My feedback</Link></p>
+    <section className="page page-narrow">
+      <div className="page-head">
+        <h1>Submit feedback</h1>
+        <p className="actions"><Link className="btn btn-s" to="/feedback/mine">My feedback</Link></p>
+      </div>
       <ErrorList errors={errors} />
-      <form onSubmit={handleSubmit}>
-        <div>
+      <form className="card form-card" onSubmit={handleSubmit}>
+        <div className="f">
           <label htmlFor="type">Feedback type</label>
           <select
+            className="in"
             id="type"
             name="type"
             value={formData.type}
@@ -92,12 +96,16 @@ function SubmitFeedback() {
           </select>
         </div>
         {formData.type === 'rating' && (
-          <fieldset disabled={submitting}>
+          <fieldset className="stars" disabled={submitting}>
             <legend>Star rating (required)</legend>
             {[1, 2, 3, 4, 5].map((stars) => (
-              <div key={stars}>
-                <label htmlFor={`stars-${stars}`}>{stars} {stars === 1 ? 'star' : 'stars'}</label>
+              <div key={stars} className="star">
+                <label className="btn star-label" htmlFor={`stars-${stars}`}>
+                  <span aria-hidden="true">★</span>
+                  <span className="sr-only">{stars} {stars === 1 ? 'star' : 'stars'}</span>
+                </label>
                 <input
+                  className="sr-only"
                   id={`stars-${stars}`}
                   type="radio"
                   name="stars"
@@ -110,9 +118,10 @@ function SubmitFeedback() {
             ))}
           </fieldset>
         )}
-        <div>
+        <div className="f">
           <label htmlFor="message">Message {formData.type === 'rating' ? '(optional)' : '(required)'}</label>
           <textarea
+            className="in"
             id="message"
             name="message"
             value={formData.message}
@@ -122,11 +131,12 @@ function SubmitFeedback() {
           />
         </div>
         <ErrorList errors={scanErrors} />
-        {scanErrors && <button type="button" disabled={loading || submitting} onClick={() => setReload(reload + 1)}>Reload scans</button>}
+        {scanErrors && <button className="btn btn-s self-start" type="button" disabled={loading || submitting} onClick={() => setReload(reload + 1)}>Reload scans</button>}
         {loading && <p role="status">Loading your scans...</p>}
-        <div>
+        <div className="f">
           <label htmlFor="scan">Related scan (optional)</label>
           <select
+            className="in"
             id="scan"
             name="scan"
             value={formData.scan}
@@ -137,7 +147,7 @@ function SubmitFeedback() {
             {scans.map((scan) => <option key={scan.id} value={scan.id}>Scan #{scan.id} - {scan.project_name} ({scan.status})</option>)}
           </select>
         </div>
-        <button type="submit" disabled={submitting}>{submitting ? 'Submitting...' : 'Submit feedback'}</button>
+        <button className="btn btn-p form-submit" type="submit" disabled={submitting}>{submitting ? 'Submitting...' : 'Submit feedback'}</button>
       </form>
     </section>
   )
