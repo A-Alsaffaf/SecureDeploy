@@ -1,6 +1,8 @@
 from django.contrib.auth import get_user_model
-from rest_framework.test import APITestCase, APITransactionTestCase
+from rest_framework.test import APIClient, APITestCase, APITransactionTestCase
 import dataclasses
+import threading
+from datetime import timedelta
 import io
 import json
 import zipfile
@@ -23,7 +25,7 @@ from .tasks import run_scan
 from .ai import AIServiceError, generate_reply
 from .scan_ai import finding_context, redact_secrets, summarize_scan
 from django.core.cache import cache
-from django.db import transaction
+from django.db import connection, transaction
 from io import BytesIO
 from urllib.error import HTTPError, URLError
 from .workspace import UnsafeArchiveError, cleanup_workspace, extract_project_zip, workspace_path
@@ -36,6 +38,7 @@ import requests
 from django.conf import settings
 from docker.errors import APIError, DockerException, ImageNotFound
 from .finding_store import save_findings
+from .media_files import delete_media_file
 from .scoring import compute_score
 from .parsers import parse_clamav, parse_semgrep, parse_trivy, parse_trufflehog
 from .management.commands import sandbox_check
@@ -489,7 +492,7 @@ class GoogleSignInTests(APITestCase):
         self.assertEqual(user.username, 'Google Display Name')
 
     @patch('main_app.views.verify_google_credential')
-    def test_verified_email_links_existing_account(self, verify_google):
+    def test_password_account_with_same_email_is_not_linked(self, verify_google):
         user = User.objects.create_user(
             'password-user',
             email='linked@example.com',
@@ -503,10 +506,11 @@ class GoogleSignInTests(APITestCase):
 
         res = self.post_google()
 
-        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.status_code, 409)
+        self.assertIn('username and password', res.data['detail'])
         user.refresh_from_db()
-        self.assertEqual(user.google_sub, 'google-sub-3')
-        self.assertTrue(user.has_usable_password())
+        self.assertIsNone(user.google_sub)
+        self.assertEqual(User.objects.count(), 1)
 
     @patch('main_app.views.verify_google_credential')
     def test_unverified_email_is_rejected(self, verify_google):
@@ -570,6 +574,18 @@ class RunScanTaskTests(APITransactionTestCase):
         self.assertEqual(self.scan.started_at, started_at)
         self.assertEqual(Report.objects.get(scan=self.scan).pk, report.pk)
 
+    def test_late_worker_does_not_start_failed_scan(self):
+        # fail_stuck_scans (or a queue failure) marked it failed before the worker got the task.
+        Scan.objects.filter(pk=self.scan.pk).update(status="failed", error="stuck")
+
+        run_scan.run(self.scan.pk)
+        self.scan.refresh_from_db()
+
+        self.assertEqual(self.scan.status, "failed")
+        self.assertEqual(self.scan.error, "stuck")
+        self.assertIsNone(self.scan.started_at)
+        self.assertFalse(Report.objects.filter(scan=self.scan).exists())
+
     def test_summary_queue_failure_preserves_scan_and_pdf(self):
         self.summary_task.side_effect = RuntimeError("broker unavailable")
         with self.assertLogs("main_app.tasks", level="ERROR"):
@@ -608,6 +624,189 @@ class RunScanTaskTests(APITransactionTestCase):
         self.assertEqual(self.scan.error, "")
         self.assertIsNotNone(self.scan.finished_at)
         self.assertFalse(Report.objects.filter(scan=self.scan).exists())
+
+
+class FailStuckScansTests(TestCase):
+    """fail_stuck_scans marks scans failed after STUCK_SCAN_HOURS in queued or running."""
+
+    def setUp(self):
+        owner = User.objects.create_user('stuck-owner', password=PW)
+        self.project = Project.objects.create(owner=owner, name='P', description='d', zip_file='projects/p.zip')
+
+    def make_scan(self, status, hours_ago, started_hours_ago=None):
+        scan = Scan.objects.create(project=self.project, status=status)
+        now = timezone.now()
+        started = now - timedelta(hours=started_hours_ago) if started_hours_ago is not None else None
+        # created_at uses auto_now_add, so move it back with update().
+        Scan.objects.filter(pk=scan.pk).update(created_at=now - timedelta(hours=hours_ago), started_at=started)
+        return scan
+
+    def run_command(self):
+        out = io.StringIO()
+        call_command('fail_stuck_scans', stdout=out)
+        return out.getvalue()
+
+    def test_old_queued_and_running_scans_are_failed(self):
+        queued = self.make_scan('queued', hours_ago=3)
+        running = self.make_scan('running', hours_ago=3, started_hours_ago=3)
+
+        self.assertIn('marked 2 stuck scan(s)', self.run_command())
+
+        for scan in (queued, running):
+            scan.refresh_from_db()
+            self.assertEqual(scan.status, 'failed')
+            self.assertIn('did not finish within 2 hours', scan.error)
+            self.assertIsNotNone(scan.finished_at)
+
+    def test_recent_and_finished_scans_are_kept(self):
+        queued = self.make_scan('queued', hours_ago=1)
+        running = self.make_scan('running', hours_ago=5, started_hours_ago=1)
+        completed = self.make_scan('completed', hours_ago=5)
+
+        self.assertIn('marked 0 stuck scan(s)', self.run_command())
+
+        self.assertEqual(Scan.objects.get(pk=queued.pk).status, 'queued')
+        self.assertEqual(Scan.objects.get(pk=running.pk).status, 'running')
+        self.assertEqual(Scan.objects.get(pk=completed.pk).status, 'completed')
+
+    @override_settings(STUCK_SCAN_HOURS=0.5)
+    def test_hours_come_from_settings(self):
+        scan = self.make_scan('queued', hours_ago=1)
+
+        self.run_command()
+
+        scan.refresh_from_db()
+        self.assertEqual(scan.status, 'failed')
+        self.assertIn('within 0.5 hours', scan.error)
+
+
+class DeleteOldZipsTests(TestCase):
+    """delete_old_zips removes old project ZIPs, keeps results, and never touches active scans."""
+
+    def setUp(self):
+        self.media = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(override_settings(MEDIA_ROOT=str(self.media)))
+        (self.media / 'projects').mkdir()
+        self.owner = User.objects.create_user('zip-owner', password=PW)
+
+    def make_project(self, name, days_ago, file_days_ago=None):
+        path = self.media / 'projects' / name
+        path.write_bytes(b'zip')
+        # The command uses the file's own age, so move its modified time back too.
+        file_age = (timezone.now() - timedelta(days=days_ago if file_days_ago is None else file_days_ago)).timestamp()
+        os.utime(path, (file_age, file_age))
+        project = Project.objects.create(owner=self.owner, name=name, description='d',
+                                         zip_file=f'projects/{name}')
+        # created_at uses auto_now_add, so move it back with update().
+        Project.objects.filter(pk=project.pk).update(created_at=timezone.now() - timedelta(days=days_ago))
+        return project
+
+    def test_replaced_zip_on_old_project_is_kept(self):
+        # Old project, but the ZIP was uploaded again from Edit project today.
+        project = self.make_project('replaced.zip', days_ago=8, file_days_ago=0)
+
+        self.assertIn('deleted 0 ZIP file(s)', self.run_command())
+
+        self.assertTrue((self.media / 'projects' / 'replaced.zip').exists())
+        project.refresh_from_db()
+        self.assertEqual(project.zip_file.name, 'projects/replaced.zip')
+
+    def run_command(self, *args):
+        out = io.StringIO()
+        with self.captureOnCommitCallbacks(execute=True):
+            call_command('delete_old_zips', *args, stdout=out)
+        return out.getvalue()
+
+    def test_old_zip_is_deleted_and_results_kept(self):
+        project = self.make_project('old.zip', days_ago=8)
+        scan = Scan.objects.create(project=project, status='completed')
+        (self.media / 'reports').mkdir()
+        (self.media / 'reports' / 'r.pdf').write_bytes(b'%PDF-')
+        Report.objects.create(scan=scan, pdf_file='reports/r.pdf')
+
+        self.assertIn('deleted 1 ZIP file(s) older than 7 days', self.run_command())
+
+        self.assertFalse((self.media / 'projects' / 'old.zip').exists())
+        project.refresh_from_db()
+        self.assertFalse(project.zip_file)
+        self.assertTrue(Scan.objects.filter(pk=scan.pk).exists())
+        self.assertTrue((self.media / 'reports' / 'r.pdf').exists())
+
+    def test_dry_run_deletes_nothing(self):
+        project = self.make_project('old.zip', days_ago=8)
+
+        output = self.run_command('--dry-run')
+
+        self.assertIn('would delete projects/old.zip', output)
+        self.assertIn('would delete 1 ZIP file(s)', output)
+        self.assertTrue((self.media / 'projects' / 'old.zip').exists())
+        project.refresh_from_db()
+        self.assertEqual(project.zip_file.name, 'projects/old.zip')
+
+    def test_recent_zip_and_active_scan_are_kept(self):
+        self.make_project('new.zip', days_ago=2)
+        busy = self.make_project('busy.zip', days_ago=8)
+        Scan.objects.create(project=busy, status='running')
+
+        self.assertIn('deleted 0 ZIP file(s)', self.run_command())
+
+        self.assertTrue((self.media / 'projects' / 'new.zip').exists())
+        self.assertTrue((self.media / 'projects' / 'busy.zip').exists())
+
+    @override_settings(ZIP_RETENTION_DAYS=1)
+    def test_days_come_from_settings(self):
+        self.make_project('two-days.zip', days_ago=2)
+
+        self.assertIn('deleted 1 ZIP file(s) older than 1 days', self.run_command())
+        self.assertFalse((self.media / 'projects' / 'two-days.zip').exists())
+
+    def test_missing_file_is_not_an_error(self):
+        project = self.make_project('gone.zip', days_ago=8)
+        (self.media / 'projects' / 'gone.zip').unlink()
+
+        self.assertIn('deleted 1 ZIP file(s)', self.run_command())
+        project.refresh_from_db()
+        self.assertFalse(project.zip_file)
+
+    def test_path_outside_media_root_is_refused(self):
+        outside = self.media.parent / f'outside-{self.media.name}.txt'
+        outside.write_bytes(b'keep me')
+        self.addCleanup(outside.unlink, missing_ok=True)
+
+        self.assertFalse(delete_media_file(f'../{outside.name}'))
+        self.assertFalse(delete_media_file(str(outside)))
+        self.assertTrue(outside.exists())
+
+
+@skipUnless(connection.vendor == 'postgresql', 'SQLite has no row locks (select_for_update)')
+class ScanLimitRaceTests(APITransactionTestCase):
+    """Two scan requests at the same moment: only one may start."""
+
+    @patch('main_app.views.run_scan')
+    def test_two_requests_at_the_same_moment(self, run_scan_mock):
+        owner = User.objects.create_user('racer', password=PW)
+        project = Project.objects.create(owner=owner, name='Race', description='d', zip_file='projects/race.zip')
+        barrier = threading.Barrier(2)
+        codes = []
+
+        def send():
+            client = APIClient()
+            client.force_authenticate(owner)
+            barrier.wait()
+            try:
+                codes.append(client.post('/api/scans/', {'project': project.id, 'level': 'basic'},
+                                         format='json').status_code)
+            finally:
+                connection.close()
+
+        threads = [threading.Thread(target=send) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(sorted(codes), [201, 429])
+        self.assertEqual(Scan.objects.filter(project=project).count(), 1)
 
 
 class ScanRouteTests(APITestCase):
@@ -656,6 +855,90 @@ class ScanRouteTests(APITestCase):
 
         self.assertEqual(res.status_code, 400)
         self.assertIn('project', res.data)
+        self.assertFalse(Scan.objects.exists())
+        run_scan_mock.delay.assert_not_called()
+
+    # --- scan limits ---
+
+    def post_scan(self):
+        return self.client.post('/api/scans/', {'project': self.project.id, 'level': 'basic'}, format='json')
+
+    @patch('main_app.views.run_scan')
+    def test_second_active_scan_is_blocked(self, run_scan_mock):
+        Scan.objects.create(project=self.project, status='queued')
+
+        res = self.post_scan()
+
+        self.assertEqual(res.status_code, 429)
+        self.assertIn('scan in progress', res.data['detail'])
+        self.assertEqual(Scan.objects.count(), 1)
+        run_scan_mock.delay.assert_not_called()
+
+    @patch('main_app.views.run_scan')
+    def test_daily_limit_is_enforced(self, run_scan_mock):
+        for _ in range(10):
+            Scan.objects.create(project=self.project, status='completed')
+
+        res = self.post_scan()
+
+        self.assertEqual(res.status_code, 429)
+        self.assertIn('Daily scan limit reached (10', res.data['detail'])
+        self.assertEqual(Scan.objects.count(), 10)
+
+    @patch('main_app.views.run_scan')
+    def test_scans_older_than_a_day_do_not_count(self, run_scan_mock):
+        for _ in range(10):
+            Scan.objects.create(project=self.project, status='completed')
+        # created_at uses auto_now_add, so move it back with update().
+        Scan.objects.update(created_at=timezone.now() - timedelta(days=1, minutes=1))
+
+        self.assertEqual(self.post_scan().status_code, 201)
+
+    @patch('main_app.views.run_scan')
+    def test_other_users_scans_do_not_count(self, run_scan_mock):
+        Scan.objects.create(project=self.other_project, status='running')
+        for _ in range(10):
+            Scan.objects.create(project=self.other_project, status='completed')
+
+        self.assertEqual(self.post_scan().status_code, 201)
+
+    @patch('main_app.views.run_scan')
+    @override_settings(MAX_ACTIVE_SCANS_PER_USER=2, MAX_SCANS_PER_USER_PER_DAY=3)
+    def test_limits_come_from_settings(self, run_scan_mock):
+        Scan.objects.create(project=self.project, status='queued')
+        self.assertEqual(self.post_scan().status_code, 201)
+
+        Scan.objects.filter(project=self.project).update(status='completed')
+        self.assertEqual(self.post_scan().status_code, 201)
+        res = self.post_scan()
+        self.assertEqual(res.status_code, 429)
+        self.assertIn('(3 scans in 24 hours)', res.data['detail'])
+
+    @patch('main_app.views.run_scan')
+    def test_queue_failure_marks_scan_failed(self, run_scan_mock):
+        run_scan_mock.delay.side_effect = ConnectionError('redis is down')
+
+        res = self.post_scan()
+
+        self.assertEqual(res.status_code, 503)
+        self.assertIn('scan service is unavailable', res.data['detail'])
+        scan = Scan.objects.get()
+        self.assertEqual(scan.status, 'failed')
+        self.assertIn('could not be started', scan.error)
+        self.assertIsNotNone(scan.finished_at)
+
+        # The failed scan does not lock the user out.
+        run_scan_mock.delay.side_effect = None
+        self.assertEqual(self.post_scan().status_code, 201)
+
+    @patch('main_app.views.run_scan')
+    def test_scan_project_without_zip_is_refused(self, run_scan_mock):
+        Project.objects.filter(pk=self.project.pk).update(zip_file='')
+
+        res = self.post_scan()
+
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('ZIP file was removed after 7 days', str(res.data['detail']))
         self.assertFalse(Scan.objects.exists())
         run_scan_mock.delay.assert_not_called()
 

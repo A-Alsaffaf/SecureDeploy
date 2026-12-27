@@ -222,3 +222,7 @@ MAX_TOOL_OUTPUT_LINES = int(os.getenv('MAX_TOOL_OUTPUT_LINES', '100000'))
 MAX_TOOL_OUTPUT_LINE_BYTES = int(os.getenv('MAX_TOOL_OUTPUT_LINE_BYTES', '8192'))
 ALLOW_FAKE_RUNNER = os.getenv('ALLOW_FAKE_RUNNER', 'False') == 'True'  # fake runner is refused when DEBUG is off, unless this is set
 MAX_FINDINGS_PER_TOOL = int(os.getenv('MAX_FINDINGS_PER_TOOL', '2000'))
+MAX_ACTIVE_SCANS_PER_USER = int(os.getenv('MAX_ACTIVE_SCANS_PER_USER', '1'))
+MAX_SCANS_PER_USER_PER_DAY = int(os.getenv('MAX_SCANS_PER_USER_PER_DAY', '10'))
+STUCK_SCAN_HOURS = float(os.getenv('STUCK_SCAN_HOURS', '2'))
+ZIP_RETENTION_DAYS = int(os.getenv('ZIP_RETENTION_DAYS', '7'))
