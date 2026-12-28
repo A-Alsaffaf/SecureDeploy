@@ -9,6 +9,7 @@ auth.urls LogoutView     ->  LogoutView                   ->  POST /api/auth/log
 dashboard() (@login_required) -> DashboardView           ->  GET  /api/dashboard/
 {{ user }} in templates  ->  me()                         ->  GET  /api/auth/me/
 """
+import logging
 from datetime import datetime, time, timedelta
 
 from django.conf import settings
@@ -24,6 +25,7 @@ from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
 from rest_framework import generics, mixins, permissions, status, viewsets
 from rest_framework.decorators import api_view, permission_classes
+from rest_framework.exceptions import APIException, Throttled, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
@@ -47,7 +49,15 @@ from .serializers import (
 from .models import Finding, Report, Scan, ScanRule, Feedback, Project, User
 from .tasks import run_scan
 from .owasp import OWASP_NAMES, cwe_name
+from .media_files import delete_media_file
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+
+logger = logging.getLogger(__name__)
+
+
+class ScanQueueUnavailable(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = 'The scan service is unavailable right now. Please try again in a few minutes.'
 
 
 
@@ -122,28 +132,26 @@ class GoogleSignInView(APIView):
         user = User.objects.filter(google_sub=google_sub).first()
 
         if user is None:
-            user = User.objects.filter(email__iexact=email).first()
+            existing = User.objects.filter(email__iexact=email).first()
 
-            if user is None:
-                user = User.objects.create(
-                    username=google_username_from_claims(google_name, email),
-                    email=email,
-                    google_sub=google_sub,
-                )
-                user.set_unusable_password()
-                user.save(update_fields=["password"])
-            else:
-                if user.google_sub and user.google_sub != google_sub:
-                    return Response(
-                        {
-                            "detail":
-                            "This email is linked to a different Google account."
-                        },
-                        status=status.HTTP_409_CONFLICT,
+            if existing is not None:
+                # Never link Google to an existing account by email: signup does not verify emails.
+                if existing.google_sub:
+                    detail = "This email is linked to a different Google account."
+                else:
+                    detail = (
+                        "An account with this email already exists. "
+                        "Log in with your username and password."
                     )
+                return Response({"detail": detail}, status=status.HTTP_409_CONFLICT)
 
-                user.google_sub = google_sub
-                user.save(update_fields=["google_sub"])
+            user = User.objects.create(
+                username=google_username_from_claims(google_name, email),
+                email=email,
+                google_sub=google_sub,
+            )
+            user.set_unusable_password()
+            user.save(update_fields=["password"])
         elif google_name and user.username == email.split("@", 1)[0]:
             # Replace the email-derived username created by the earlier version.
             user.username = google_username_from_claims(
@@ -233,6 +241,42 @@ class ProjectDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_queryset(self):
         return Project.objects.filter(owner=self.request.user)
 
+    def destroy(self, request, *args, **kwargs):
+        project = self.get_object()
+        with transaction.atomic():
+            # Lock the project so a scan cannot start between the check and the delete.
+            Project.objects.select_for_update().get(pk=project.pk)
+            if project.scans.filter(status__in=('queued', 'running')).exists():
+                return Response(
+                    {'detail': 'A project cannot be deleted while one of its scans is queued or running.'},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            self.perform_destroy(project)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def perform_update(self, serializer):
+        old_name = serializer.instance.zip_file.name
+        with transaction.atomic():
+            if 'zip_file' in serializer.validated_data:
+                # Lock the project: the worker of a queued or running scan still needs the old ZIP.
+                project = Project.objects.select_for_update().get(pk=serializer.instance.pk)
+                if project.scans.filter(status__in=('queued', 'running')).exists():
+                    raise ValidationError({'zip_file': ['The ZIP cannot be replaced while a scan of '
+                                                        'this project is queued or running.']})
+            project = serializer.save()
+            if old_name and project.zip_file.name != old_name:
+                # Remove the replaced ZIP only after the new one is committed.
+                transaction.on_commit(lambda: delete_media_file(old_name))
+
+    def perform_destroy(self, project):
+        # The CASCADE removes the scans and report rows, but not the files on disk.
+        names = [project.zip_file.name] + list(
+            Report.objects.filter(scan__project=project).values_list('pdf_file', flat=True))
+        with transaction.atomic():
+            project.delete()
+            # Only after the database delete is committed.
+            transaction.on_commit(lambda: [delete_media_file(name) for name in names])
+
 
 class ScanListCreateView(generics.ListCreateAPIView):
     """GET /api/scans/ lists your scans (?project=<id> for one project's history).
@@ -252,9 +296,41 @@ class ScanListCreateView(generics.ListCreateAPIView):
         return scans
 
     def perform_create(self, serializer):
-        scan = serializer.save()
-        # Queue the job only after the row is committed, so the worker can find it.
-        transaction.on_commit(lambda: run_scan.delay(scan.id))
+        user = self.request.user
+        with transaction.atomic():
+            # Lock this user's row so two requests at the same moment are checked one after the other.
+            User.objects.select_for_update().get(pk=user.pk)
+            scans = Scan.objects.filter(project__owner=user)
+
+            if scans.filter(status__in=('queued', 'running')).count() >= settings.MAX_ACTIVE_SCANS_PER_USER:
+                raise Throttled(detail='You already have a scan in progress. '
+                                       'Wait for it to finish before starting another.')
+
+            since = timezone.now() - timedelta(days=1)
+            if scans.filter(created_at__gte=since).count() >= settings.MAX_SCANS_PER_USER_PER_DAY:
+                raise Throttled(detail=f'Daily scan limit reached ({settings.MAX_SCANS_PER_USER_PER_DAY} '
+                                       'scans in 24 hours). Please try again later.')
+
+            # Lock the project so delete_old_zips cannot remove its ZIP while this scan starts.
+            project = Project.objects.select_for_update().get(pk=serializer.validated_data['project'].pk)
+            if not project.zip_file:
+                raise ValidationError({'detail': 'This project\'s ZIP file was removed after '
+                                       f'{settings.ZIP_RETENTION_DAYS} days. Upload a new ZIP from '
+                                       'Edit project to scan it again.'})
+
+            scan = serializer.save()
+
+        # The row is committed now, so the worker can find it.
+        try:
+            run_scan.delay(scan.id)
+        except Exception:
+            logger.exception('Could not queue scan %s', scan.id)
+            Scan.objects.filter(pk=scan.id, status='queued').update(
+                status='failed',
+                error='The scan could not be started. Please try again.',
+                finished_at=timezone.now(),
+            )
+            raise ScanQueueUnavailable()
 
 
 class ScanDetailView(generics.RetrieveDestroyAPIView):
